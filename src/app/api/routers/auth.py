@@ -4,12 +4,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.session import get_db
 from app.schemas.auth import RegisterRequest, LoginRequest, TokenResponse
 from app.core.security import ACCESS_TOKEN_EXPIRE_SECONDS
+from app.core.security_middleware import rate_limit
 from app.services.auth_service import register_user, authenticate_user
 
 router = APIRouter()
 
 
-@router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/register",
+    response_model=TokenResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit(10, 60, "auth_register"))],
+)
 async def register_endpoint(
     register_in: RegisterRequest,
     db: AsyncSession = Depends(get_db),
@@ -24,7 +30,11 @@ async def register_endpoint(
     )
 
 
-@router.post("/login", response_model=TokenResponse)
+@router.post(
+    "/login",
+    response_model=TokenResponse,
+    dependencies=[Depends(rate_limit(10, 60, "auth_login"))],
+)
 async def login_endpoint(
     login_in: LoginRequest,
     db: AsyncSession = Depends(get_db),

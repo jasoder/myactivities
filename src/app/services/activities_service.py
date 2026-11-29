@@ -61,8 +61,8 @@ async def create_activity(
         new_activity.metrics = ActivityMetric(**metrics_in.model_dump())
     db.add(new_activity)
     await db.commit()
-    await db.refresh(new_activity)
-    return new_activity
+    loaded = await get_activity_by_id(db, new_activity.id)
+    return loaded or new_activity
 
 
 async def update_activity(
@@ -79,8 +79,8 @@ async def update_activity(
         setattr(db_activity, field, value)
 
     await db.commit()
-    await db.refresh(db_activity)
-    return db_activity
+    loaded = await get_activity_by_id(db, db_activity.id)
+    return loaded or db_activity
 
 
 async def delete_activity(db: AsyncSession, activity: Activity) -> None:

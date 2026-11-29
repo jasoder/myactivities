@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import React, { useEffect, useState } from "react";
+import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { AuthScreen } from "./components/auth/AuthScreen";
 import { CalendarStrip } from "./components/calendar/CalendarStrip";
@@ -9,7 +9,8 @@ import { TrainingLoadDrawer } from "./components/analytics/TrainingLoadDrawer";
 import { SettingsDrawer } from "./components/settings/SettingsDrawer";
 import { WorkoutModal } from "./components/workout/WorkoutModal";
 import { Activity, Loader2 } from "lucide-react";
-import { formatDateLabel } from "./utils/date";
+import { formatDateLabel, getMonday } from "./utils/date";
+import { api } from "./api/client";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -22,11 +23,44 @@ const queryClient = new QueryClient({
 
 const Dashboard: React.FC = () => {
   const { athlete, isLoading } = useAuth();
+  const qc = useQueryClient();
   const [isAIOpen, setIsAIOpen] = useState(false);
   const [isAnalyticsOpen, setIsAnalyticsOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isAddWorkoutOpen, setIsAddWorkoutOpen] = useState(false);
   const [selectedAddDate, setSelectedAddDate] = useState<Date | undefined>(undefined);
+  const [activeWeekStart, setActiveWeekStart] = useState<Date>(() => getMonday(new Date()));
+
+  useEffect(() => {
+    if (!athlete || window.location.pathname !== "/strava-callback") return;
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get("code");
+    const returnedState = params.get("state");
+    const expectedState = sessionStorage.getItem("strava_oauth_state");
+    sessionStorage.removeItem("strava_oauth_state");
+    window.history.replaceState({}, "", "/");
+
+    if (!code || !returnedState || !expectedState || returnedState !== expectedState) {
+      alert("Invalid or expired Strava OAuth state.");
+      return;
+    }
+
+    api
+      .POST("/myactivities/strava/oauth/callback", {
+        params: { query: { code, state: returnedState } as any },
+      })
+      .then(({ error }) => {
+        if (error) {
+          alert("Failed to connect Strava account.");
+          return;
+        }
+        qc.invalidateQueries({ queryKey: ["user-profile"] });
+        qc.invalidateQueries({ queryKey: ["activities"] });
+      })
+      .catch(() => {
+        alert("Failed to connect Strava account.");
+      });
+  }, [athlete, qc]);
 
   if (isLoading) {
     return (
@@ -71,6 +105,8 @@ const Dashboard: React.FC = () => {
       {/* Main Calendar View */}
       <main className="flex-1">
         <CalendarStrip
+          weekStart={activeWeekStart}
+          onWeekStartChange={setActiveWeekStart}
           onOpenAI={() => setIsAIOpen(true)}
           onOpenAddWorkout={handleOpenAddWorkout}
         />
@@ -85,7 +121,11 @@ const Dashboard: React.FC = () => {
       />
 
       {/* Modals & Drawers */}
-      <AIChatDrawer isOpen={isAIOpen} onClose={() => setIsAIOpen(false)} />
+      <AIChatDrawer
+        isOpen={isAIOpen}
+        onClose={() => setIsAIOpen(false)}
+        activeWeekStart={activeWeekStart}
+      />
       <TrainingLoadDrawer isOpen={isAnalyticsOpen} onClose={() => setIsAnalyticsOpen(false)} />
       <SettingsDrawer isOpen={isSettingsOpen} onClose={() => setIsSettingsOpen(false)} />
       <WorkoutModal

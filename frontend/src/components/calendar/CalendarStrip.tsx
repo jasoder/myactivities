@@ -11,7 +11,8 @@ import {
   Dumbbell,
   CheckCircle2,
   AlertCircle,
-  CalendarDays
+  CalendarDays,
+  Moon
 } from "lucide-react";
 import { useActivities } from "../../hooks/useQueries";
 import { WorkoutDetailInline } from "../workout/WorkoutDetailInline";
@@ -25,12 +26,18 @@ import {
 } from "../../utils/date";
 
 interface CalendarStripProps {
+  weekStart: Date;
+  onWeekStartChange: (nextMonday: Date) => void;
   onOpenAI: () => void;
   onOpenAddWorkout: (date: Date) => void;
 }
 
-export const CalendarStrip: React.FC<CalendarStripProps> = ({ onOpenAI, onOpenAddWorkout }) => {
-  const [currentMonday, setCurrentMonday] = useState<Date>(() => getMonday(new Date()));
+export const CalendarStrip: React.FC<CalendarStripProps> = ({
+  weekStart: currentMonday,
+  onWeekStartChange,
+  onOpenAI,
+  onOpenAddWorkout,
+}) => {
   const [expandedActivityId, setExpandedActivityId] = useState<string | null>(null);
 
   // Swipe gesture tracking
@@ -46,17 +53,17 @@ export const CalendarStrip: React.FC<CalendarStripProps> = ({ onOpenAI, onOpenAd
   const isCurrentWeek = isSameDay(currentMonday, getMonday(new Date()));
 
   const handlePrevWeek = () => {
-    setCurrentMonday((prev) => addDays(prev, -7));
+    onWeekStartChange(addDays(currentMonday, -7));
     setExpandedActivityId(null);
   };
 
   const handleNextWeek = () => {
-    setCurrentMonday((prev) => addDays(prev, 7));
+    onWeekStartChange(addDays(currentMonday, 7));
     setExpandedActivityId(null);
   };
 
   const handleResetToday = () => {
-    setCurrentMonday(getMonday(new Date()));
+    onWeekStartChange(getMonday(new Date()));
     setExpandedActivityId(null);
   };
 
@@ -83,12 +90,21 @@ export const CalendarStrip: React.FC<CalendarStripProps> = ({ onOpenAI, onOpenAd
 
   const days = Array.from({ length: 7 }).map((_, idx) => addDays(currentMonday, idx));
 
-  const getSportIcon = (type?: string | null) => {
+  const getSportIcon = (type?: string | null, title?: string | null) => {
     const t = (type || "").toLowerCase();
-    if (t.includes("run")) return <Footprints className="w-3.5 h-3.5 text-[#50fa7b]" />;
-    if (t.includes("ride") || t.includes("bike") || t.includes("cycle"))
+    const titleLower = (title || "").toLowerCase();
+    if (t === "other" || t.includes("rest") || titleLower.includes("rest")) {
+      return <Moon className="w-3.5 h-3.5 text-[#6272a4]" />;
+    }
+    if (t.includes("run") || t.includes("jog")) {
+      return <Footprints className="w-3.5 h-3.5 text-[#50fa7b]" />;
+    }
+    if (t.includes("ride") || t.includes("bike") || t.includes("cycl")) {
       return <Bike className="w-3.5 h-3.5 text-[#8be9fd]" />;
-    if (t.includes("swim")) return <Waves className="w-3.5 h-3.5 text-[#bd93f9]" />;
+    }
+    if (t.includes("swim")) {
+      return <Waves className="w-3.5 h-3.5 text-[#bd93f9]" />;
+    }
     return <Dumbbell className="w-3.5 h-3.5 text-[#ffb86c]" />;
   };
 
@@ -241,15 +257,15 @@ export const CalendarStrip: React.FC<CalendarStripProps> = ({ onOpenAI, onOpenAd
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
                             <div className="p-1 rounded bg-[#44475a]/40 shrink-0">
-                              {getSportIcon(event.type)}
+                              {getSportIcon(event.type, event.title)}
                             </div>
                             <div className="truncate">
                               <p className="text-xs font-medium text-[#f8f8f2] truncate">
                                 {event.title || "Untitled Activity"}
                               </p>
                               <div className="flex items-center gap-2 text-[10px] font-mono text-[#6272a4] mt-0.5">
-                                {durationMin && <span>{durationMin} min</span>}
-                                {distanceKm && <span>{distanceKm} km</span>}
+                                {durationMin ? <span>{durationMin} min</span> : null}
+                                {distanceKm ? <span>{distanceKm} km</span> : null}
                               </div>
                             </div>
                           </div>

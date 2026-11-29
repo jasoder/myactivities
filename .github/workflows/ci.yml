@@ -35,3 +35,42 @@ jobs:
       - name: Run tests
         run: |
           python -m pytest tests/ -v
+
+  owasp-depscan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install cdxgen and owasp-depscan
+        run: |
+          npm install -g @cyclonedx/cdxgen
+          python -m pip install --upgrade pip
+          pip install owasp-depscan
+
+      - name: Generate Python SBOM
+        run: |
+          cdxgen -t python -o bom.json
+
+      - name: Run OWASP dep-scan
+        run: |
+          depscan --bom bom.json --vdb-scope app --vdb-time 2y --vdb-compression zst --reports-dir ./reports
+
+      - name: Upload OWASP dep-scan reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: owasp-depscan-reports
+          path: |
+            bom.json
+            reports/

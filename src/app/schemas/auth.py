@@ -1,5 +1,5 @@
-from pydantic import BaseModel, EmailStr, Field, ConfigDict
 from typing import Optional
+from pydantic import BaseModel, EmailStr, Field, ConfigDict, field_validator, model_validator
 from app.schemas.athlete import AthleteRead
 
 
@@ -7,6 +7,21 @@ class RegisterRequest(BaseModel):
     email: EmailStr
     password: str = Field(..., min_length=8, max_length=128, description="Password must be 8-128 characters")
     name: Optional[str] = Field(None, max_length=100)
+
+    @field_validator("password")
+    @classmethod
+    def check_password_strength(cls, v: str) -> str:
+        lower = v.strip().lower()
+        if len(set(lower)) < 3:
+            raise ValueError("Password must contain at least 3 distinct characters.")
+        return v
+
+    @model_validator(mode="after")
+    def check_password_not_email(self) -> "RegisterRequest":
+        local_part = str(self.email).split("@")[0].strip().lower()
+        if len(local_part) >= 4 and local_part in self.password.lower():
+            raise ValueError("Password cannot contain your email username.")
+        return self
 
 
 class LoginRequest(BaseModel):

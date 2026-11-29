@@ -4,6 +4,7 @@ import httpx
 
 STRAVA_BASE_URL = "https://www.strava.com/api/v3"
 STRAVA_TOKEN_URL = "https://www.strava.com/oauth/token"
+_STRAVA_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 
 
 class StravaClient:
@@ -12,6 +13,7 @@ class StravaClient:
         self.client = httpx.AsyncClient(
             base_url=STRAVA_BASE_URL,
             headers={"Authorization": f"Bearer {access_token}"},
+            timeout=_STRAVA_TIMEOUT,
         )
 
     async def __aenter__(self):
@@ -46,7 +48,7 @@ class StravaClient:
 
     @staticmethod
     async def _post_token(data: Dict[str, str]) -> Dict[str, Any]:
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(timeout=_STRAVA_TIMEOUT) as client:
             response = await client.post(STRAVA_TOKEN_URL, data=data)
             response.raise_for_status()
             return response.json()
@@ -72,16 +74,19 @@ class StravaClient:
         })
 
     @staticmethod
-    def get_authorization_url(client_id: str, redirect_uri: str, scope: str = "read,activity:read") -> str:
+    def get_authorization_url(
+        client_id: str,
+        redirect_uri: str,
+        scope: str = "read,activity:read",
+        state: Optional[str] = None,
+    ) -> str:
         """Generate Strava authorization URL."""
-        return str(
-            httpx.URL(
-                "https://www.strava.com/oauth/authorize",
-                params={
-                    "client_id": client_id,
-                    "redirect_uri": redirect_uri,
-                    "response_type": "code",
-                    "scope": scope,
-                },
-            )
-        )
+        params = {
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "response_type": "code",
+            "scope": scope,
+        }
+        if state:
+            params["state"] = state
+        return str(httpx.URL("https://www.strava.com/oauth/authorize", params=params))

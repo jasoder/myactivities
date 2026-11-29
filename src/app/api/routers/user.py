@@ -12,6 +12,7 @@ from app.schemas.athlete import (
 )
 from app.schemas.activities import ActivitiesResponse
 from app.services.auth_service import get_current_athlete
+from app.core.security_middleware import audit_log
 from app.services import athlete_service, activities_service
 
 router = APIRouter()
@@ -45,6 +46,7 @@ async def delete_current_user_account(
 ):
     """Delete the authenticated user's account and associated data."""
     await athlete_service.delete_athlete_by_id(db, current_athlete.id)
+    audit_log("account_deleted", athlete_id=current_athlete.id)
     return None
 
 
@@ -55,6 +57,7 @@ async def disconnect_user_strava(
 ):
     """Disconnect Strava integration from the authenticated user's account."""
     await athlete_service.disconnect_strava(db, current_athlete)
+    audit_log("strava_disconnected", athlete_id=current_athlete.id)
     return None
 
 

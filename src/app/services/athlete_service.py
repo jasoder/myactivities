@@ -74,29 +74,19 @@ async def handle_strava_oauth_callback(
         athlete = await get_athlete_by_id(db, athlete_id)
         if not athlete:
             raise ValueError("Athlete not found")
+        existing_owner = (
+            await db.execute(select(Athlete).where(Athlete.strava_id == strava_id_str))
+        ).scalar_one_or_none()
+        if existing_owner and existing_owner.id != athlete.id:
+            raise ValueError("This Strava account is already linked to another athlete.")
     else:
-        # Check if athlete already connected with this Strava ID
-        result = await db.execute(select(Athlete).where(Athlete.strava_id == strava_id_str))
-        athlete = result.scalar_one_or_none()
+        raise ValueError("Authenticated athlete_id is required to link Strava.")
 
-        if not athlete:
-            email = athlete_data.get("email") or f"strava_{strava_id_str}@myactivities.local"
-            # Check if athlete with email exists
-            existing_email = await db.execute(select(Athlete).where(Athlete.email == email))
-            athlete = existing_email.scalar_one_or_none()
-
-            if not athlete:
-                athlete = Athlete(
-                    email=email,
-                    name=strava_name,
-                )
-                db.add(athlete)
-
-    from app.core.security import create_access_token, ACCESS_TOKEN_EXPIRE_SECONDS
+    from app.core.security import create_access_token, encrypt_secret, ACCESS_TOKEN_EXPIRE_SECONDS
 
     athlete.strava_id = strava_id_str
-    athlete.access_token = token_data["access_token"]
-    athlete.refresh_token = token_data.get("refresh_token")
+    athlete.access_token = encrypt_secret(token_data["access_token"])
+    athlete.refresh_token = encrypt_secret(token_data.get("refresh_token"))
     athlete.token_expires_at = datetime.fromtimestamp(token_data["expires_at"], tz=timezone.utc)
     if not athlete.name and strava_name:
         athlete.name = strava_name

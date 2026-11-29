@@ -142,15 +142,30 @@ const SettingsForm: React.FC<{
   const handleConnectStrava = async () => {
     try {
       const redirectUri = `${window.location.origin}/strava-callback`;
-      const { data } = await api.GET("/myactivities/strava/auth-url", {
-        params: { query: { redirect_uri: redirectUri } },
+      const nonce = crypto.randomUUID();
+      const { data, error } = await api.GET("/myactivities/strava/auth-url", {
+        params: { query: { redirect_uri: redirectUri, nonce } as any },
       });
-      const authUrl = (data as { auth_url?: string } | undefined)?.auth_url;
-      if (authUrl) {
-        window.location.href = authUrl;
-      } else {
+      if (error) {
         alert("Failed to obtain Strava authorization link");
+        return;
       }
+      const payload = data as { auth_url?: string; state?: string } | undefined;
+      if (!payload?.auth_url || !payload?.state) {
+        alert("Failed to obtain Strava authorization link");
+        return;
+      }
+      const parsed = new URL(payload.auth_url);
+      if (
+        parsed.protocol !== "https:" ||
+        parsed.hostname !== "www.strava.com" ||
+        parsed.pathname !== "/oauth/authorize"
+      ) {
+        alert("Invalid Strava authorization URL");
+        return;
+      }
+      sessionStorage.setItem("strava_oauth_state", payload.state);
+      window.location.assign(parsed.toString());
     } catch {
       alert("Error initiating Strava connection");
     }

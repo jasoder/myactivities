@@ -14,6 +14,7 @@ from app.models.athlete import Athlete
 from app.models.activities import Activity, ActivityMetric, ActivityStatus
 from app.enums import ActivitySource
 from app.integrations.strava.client import StravaClient
+from app.core.security import decrypt_secret, encrypt_secret
 
 
 async def sync_athlete_activities(
@@ -45,22 +46,26 @@ async def sync_athlete_activities(
         raise ValueError(f"Athlete {athlete_id} not found")
 
     # Check if Strava is connected
-    if not athlete.access_token:
-        raise ValueError(f"Athlete {athlete_id} has no Strava access token")
+    access_token = decrypt_secret(athlete.access_token)
+    if not access_token:
+        raise ValueError(f"Athlete {athlete_id} has no valid Strava access token")
 
     # Refresh token if expired
     if athlete.token_expires_at and athlete.token_expires_at <= datetime.now(timezone.utc) + timedelta(minutes=5):
-        if not athlete.refresh_token:
+        refresh_token = decrypt_secret(athlete.refresh_token)
+        if not refresh_token:
             raise ValueError("Access token expired and no refresh token available")
 
         token_data = await StravaClient.refresh_access_token(
-            athlete.refresh_token,
+            refresh_token,
             os.getenv("STRAVA_CLIENT_ID"),
             os.getenv("STRAVA_CLIENT_SECRET")
         )
 
-        athlete.access_token = token_data["access_token"]
-        athlete.refresh_token = token_data.get("refresh_token", athlete.refresh_token)
+        access_token = token_data["access_token"]
+        new_refresh = token_data.get("refresh_token") or refresh_token
+        athlete.access_token = encrypt_secret(access_token)
+        athlete.refresh_token = encrypt_secret(new_refresh)
         athlete.token_expires_at = datetime.fromtimestamp(
             token_data["expires_at"], tz=timezone.utc
         )
@@ -70,7 +75,7 @@ async def sync_athlete_activities(
     after = athlete.last_synced_at if not force else datetime(2020, 1, 1, tzinfo=timezone.utc)
 
     # Create Strava client and fetch activities
-    strava_client = StravaClient(athlete.access_token)
+    strava_client = StravaClient(access_token)
 
     processed = 0
     new_count = 0

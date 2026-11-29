@@ -42,14 +42,14 @@ async def test_strava_webhook_event_trigger():
 
 @pytest.mark.asyncio
 async def test_strava_sync_authenticated():
-    """Test on-demand Strava sync using JWT authentication without athlete_id parameter."""
-    from app.services.auth_service import get_optional_current_athlete
+    """Test on-demand Strava sync using JWT authentication."""
+    from app.services.auth_service import get_current_athlete
     from app.models.athlete import Athlete
 
     mock_athlete = mock_obj(id=athlete_id, spec=Athlete)
 
     async with mock_app() as client:
-        app.dependency_overrides[get_optional_current_athlete] = lambda: mock_athlete
+        app.dependency_overrides[get_current_athlete] = lambda: mock_athlete
         with patch("app.services.strava_sync_service.sync_athlete_activities", new_callable=AsyncMock) as mock_sync:
             mock_sync.return_value = {
                 "processed": 5,
@@ -67,21 +67,23 @@ async def test_strava_sync_authenticated():
 
 @pytest.mark.asyncio
 async def test_strava_oauth_callback_authenticated():
-    """Test Strava OAuth callback inferring athlete_id from Bearer token."""
-    from app.services.auth_service import get_optional_current_athlete
+    """Test Strava OAuth callback with valid signed state bound to authenticated athlete."""
+    from app.services.auth_service import get_current_athlete
+    from app.core.security import create_oauth_state_token
     from app.models.athlete import Athlete
 
     mock_athlete = mock_obj(id=athlete_id, spec=Athlete)
+    state_token = create_oauth_state_token(str(athlete_id), "test-nonce")
 
     async with mock_app() as client:
-        app.dependency_overrides[get_optional_current_athlete] = lambda: mock_athlete
+        app.dependency_overrides[get_current_athlete] = lambda: mock_athlete
         with patch("app.services.athlete_service.handle_strava_oauth_callback", new_callable=AsyncMock) as mock_oauth:
             mock_oauth.return_value = {
                 "access_token": "jwt_token_123",
                 "athlete_id": str(athlete_id),
                 "connected": True,
             }
-            res = await client.post("/myactivities/strava/oauth/callback?code=mock_strava_code")
+            res = await client.post(f"/myactivities/strava/oauth/callback?code=mock_strava_code&state={quote(state_token)}")
             assert res.status_code == 200
             data = res.json()
             assert data["connected"] is True
@@ -91,7 +93,12 @@ async def test_strava_oauth_callback_authenticated():
 @pytest.mark.asyncio
 async def test_ai_weekly_recap():
     """Test AI weekly recap / morning report."""
+    from app.services.auth_service import get_current_athlete
+    from app.models.athlete import Athlete
+
+    mock_athlete = mock_obj(id=athlete_id, spec=Athlete)
     async with mock_app() as client:
+        app.dependency_overrides[get_current_athlete] = lambda: mock_athlete
         with patch("app.api.routers.ai.generate_weekly_recap", new_callable=AsyncMock) as mock_recap:
             mock_recap.return_value = {
                 "athlete_id": str(athlete_id),
@@ -103,7 +110,7 @@ async def test_ai_weekly_recap():
                 "summary": "Completed 5 sessions totaling 6.5 hours.",
             }
 
-            url = f"/myactivities/ai/weekly-recap/{athlete_id}?week_start={quote(week_start.isoformat())}"
+            url = f"/myactivities/ai/weekly-recap?week_start={quote(week_start.isoformat())}"
             res = await client.get(url)
             assert res.status_code == 200
             assert res.json()["compliance_rate"] == 100.0
@@ -181,8 +188,13 @@ async def test_ai_client_fallback_and_custom_providers():
 @pytest.mark.asyncio
 async def test_ai_generate_plan_preview_arbitrary_duration():
     """Test AI adaptive scheduling plan generation for arbitrary durations (e.g. 28 days / 1 month)."""
+    from app.services.auth_service import get_current_athlete
+    from app.models.athlete import Athlete
+
     custom_start = datetime(2026, 3, 1, 0, 0, 0, tzinfo=timezone.utc)
+    mock_athlete = mock_obj(id=athlete_id, spec=Athlete)
     async with mock_app() as client:
+        app.dependency_overrides[get_current_athlete] = lambda: mock_athlete
         with patch("app.api.routers.ai.generate_adaptive_plan", new_callable=AsyncMock) as mock_gen:
             mock_gen.return_value = {
                 "athlete_id": str(athlete_id),
@@ -201,7 +213,7 @@ async def test_ai_generate_plan_preview_arbitrary_duration():
                 ],
             }
 
-            url = f"/myactivities/ai/generate-plan?athlete_id={athlete_id}&start_date={quote(custom_start.isoformat())}&duration_days=28"
+            url = f"/myactivities/ai/generate-plan?start_date={quote(custom_start.isoformat())}&duration_days=28"
             res = await client.post(url)
             assert res.status_code == 200
             data = res.json()
@@ -213,15 +225,19 @@ async def test_ai_generate_plan_preview_arbitrary_duration():
 @pytest.mark.asyncio
 async def test_ai_confirm_plan_multi_week():
     """Test confirming a multi-week plan."""
+    from app.services.auth_service import get_current_athlete
+    from app.models.athlete import Athlete
+
     custom_start = datetime(2026, 3, 1, 0, 0, 0, tzinfo=timezone.utc)
+    mock_athlete = mock_obj(id=athlete_id, spec=Athlete)
     async with mock_app() as client:
+        app.dependency_overrides[get_current_athlete] = lambda: mock_athlete
         with patch("app.api.routers.ai.confirm_adaptive_plan", new_callable=AsyncMock) as mock_confirm:
             plan_id = uuid.uuid4()
             mock_plan = mock_obj(id=plan_id, status="confirmed")
             mock_confirm.return_value = mock_plan
 
             payload = {
-                "athlete_id": str(athlete_id),
                 "start_date": custom_start.isoformat(),
                 "duration_days": 14,
                 "reasoning": "Two-week block",
@@ -267,7 +283,12 @@ async def test_ai_fallback_custom_durations():
 @pytest.mark.asyncio
 async def test_ai_weekly_recap_with_duration():
     """Test AI recap with custom duration."""
+    from app.services.auth_service import get_current_athlete
+    from app.models.athlete import Athlete
+
+    mock_athlete = mock_obj(id=athlete_id, spec=Athlete)
     async with mock_app() as client:
+        app.dependency_overrides[get_current_athlete] = lambda: mock_athlete
         with patch("app.api.routers.ai.generate_weekly_recap", new_callable=AsyncMock) as mock_recap:
             mock_recap.return_value = {
                 "athlete_id": str(athlete_id),
@@ -280,7 +301,7 @@ async def test_ai_weekly_recap_with_duration():
                 "summary": "Completed 8 sessions.",
             }
 
-            url = f"/myactivities/ai/weekly-recap/{athlete_id}?week_start={quote(week_start.isoformat())}&duration_days=14"
+            url = f"/myactivities/ai/weekly-recap?week_start={quote(week_start.isoformat())}&duration_days=14"
             res = await client.get(url)
             assert res.status_code == 200
             assert res.json()["duration_days"] == 14
@@ -290,13 +311,13 @@ async def test_ai_weekly_recap_with_duration():
 @pytest.mark.asyncio
 async def test_ai_generate_and_confirm_plan_authenticated_self():
     """Test generating and confirming a plan using JWT authentication without athlete_id."""
-    from app.services.auth_service import get_optional_current_athlete
+    from app.services.auth_service import get_current_athlete
     from app.models.athlete import Athlete
 
     mock_athlete = mock_obj(id=athlete_id, spec=Athlete)
 
     async with mock_app() as client:
-        app.dependency_overrides[get_optional_current_athlete] = lambda: mock_athlete
+        app.dependency_overrides[get_current_athlete] = lambda: mock_athlete
         with patch("app.api.routers.ai.generate_adaptive_plan", new_callable=AsyncMock) as mock_gen, \
              patch("app.api.routers.ai.confirm_adaptive_plan", new_callable=AsyncMock) as mock_confirm:
 
@@ -658,6 +679,335 @@ async def test_ai_dynamic_add_and_two_workouts_per_day():
     assert swap_mon_plan["workouts"][0]["day_offset"] == 0
     assert swap_mon_plan["workouts"][0]["sport_type"] == "Swim"
     assert swap_mon_plan["remove_workout_ids"] == [str(mon_id)]
+
+
+@pytest.mark.asyncio
+async def test_ai_prompt_sports_override_preferred_sports():
+    """Verify explicit sports in user_prompt (e.g. gym push/pull/legs + running) override default preferred_sports."""
+    from app.ai.planner_service import generate_adaptive_plan
+
+    monday_start = datetime(2026, 3, 2, 0, 0, 0, tzinfo=timezone.utc)
+    mock_prefs = mock_obj(
+        max_days_per_week=6,
+        rest_day_preference=[],
+        split_notes="",
+        sport_targets={},
+    )
+    mock_athlete = mock_obj(
+        id=athlete_id,
+        name="Alex",
+        preferred_sports=["Run", "Ride"],
+        weekly_training_hours=6.0,
+        training_preferences=mock_prefs,
+        ftp=None,
+        threshold_pace=None,
+        weight=70.0,
+        max_hr=None,
+        lthr=None,
+    )
+
+    db = AsyncMock()
+    db.execute.side_effect = [
+        MagicMock(scalar_one_or_none=MagicMock(return_value=mock_athlete)),
+        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))),
+        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))),
+    ]
+
+    with patch.dict("os.environ", {"AI_API_KEY": "", "AI_API_URL": ""}, clear=True):
+        plan = await generate_adaptive_plan(
+            db,
+            athlete_id,
+            start_date=monday_start,
+            duration_days=14,
+            user_prompt="create me 2 week workouts prioritizing gym on push pull legs and then running",
+        )
+
+    assert len(plan["workouts"]) == 14
+    active_sports = {w["sport_type"] for w in plan["workouts"] if w["duration_min"] > 0}
+    assert active_sports == {"WeightTraining", "Run"}
+    gym_names = [w["name"] for w in plan["workouts"] if w["sport_type"] == "WeightTraining"]
+    assert any("Push" in n for n in gym_names)
+    assert any("Pull" in n for n in gym_names)
+    assert any("Legs" in n for n in gym_names)
+
+
+@pytest.mark.asyncio
+async def test_ai_compact_llm_output_normalizes_plan_metadata():
+    """Verify compact LLM JSON fields (warmup/main/cooldown/note) normalize into full UI plan_metadata."""
+    from app.ai.planner_service import generate_adaptive_plan
+
+    monday_start = datetime(2026, 3, 2, 0, 0, 0, tzinfo=timezone.utc)
+    mock_prefs = mock_obj(max_days_per_week=6, rest_day_preference=[], split_notes="", sport_targets={})
+    mock_athlete = mock_obj(
+        id=athlete_id,
+        name="Alex",
+        preferred_sports=["Run", "Ride"],
+        weekly_training_hours=6.0,
+        training_preferences=mock_prefs,
+        ftp=None,
+        threshold_pace=None,
+        weight=70.0,
+        max_hr=None,
+        lthr=None,
+    )
+    db = AsyncMock()
+    db.execute.side_effect = [
+        MagicMock(scalar_one_or_none=MagicMock(return_value=mock_athlete)),
+        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))),
+        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))),
+    ]
+
+    compact_llm_output = {
+        "reasoning": "Push/Pull/Legs + Run plan.",
+        "remove_workout_ids": [],
+        "workouts": [
+            {
+                "day_offset": 0,
+                "name": "Push Day Strength",
+                "sport_type": "Gym",
+                "duration_min": 50,
+                "distance_m": None,
+                "intensity": 78,
+                "warmup": "10m shoulder mobility",
+                "main": "4x8m Bench, OHP, Dips",
+                "cooldown": "5m upper stretch",
+                "note": "Upper push hypertrophy",
+            }
+        ],
+    }
+
+    with patch("app.ai.planner_service.AIClient.generate_json", new_callable=AsyncMock) as mock_llm:
+        mock_llm.return_value = compact_llm_output
+        plan = await generate_adaptive_plan(
+            db,
+            athlete_id,
+            start_date=monday_start,
+            duration_days=7,
+            user_prompt="Add a gym push session on Monday",
+        )
+
+    assert len(plan["workouts"]) == 1
+    w = plan["workouts"][0]
+    assert w["sport_type"] == "WeightTraining"
+    meta = w["plan_metadata"]
+    assert meta["reasoning"] == "Upper push hypertrophy"
+    assert meta["structure"]["warmup"]["description"] == "10m shoulder mobility"
+    assert meta["structure"]["main_set"][0]["intervals"] == 4
+    assert meta["structure"]["main_set"][0]["duration_min"] == 8
+    assert meta["structure"]["cooldown"]["description"] == "5m upper stretch"
+
+
+@pytest.mark.asyncio
+async def test_ai_qa_mode_and_chat_history_draft_body():
+    """Verify pure coaching questions return mode='chat' and /generate-plan accepts chat_history + draft_plan."""
+    from app.ai.planner_service import generate_adaptive_plan
+
+    monday_start = datetime(2026, 3, 2, 0, 0, 0, tzinfo=timezone.utc)
+    mock_prefs = mock_obj(max_days_per_week=6, rest_day_preference=[], split_notes="", sport_targets={})
+    mock_athlete = mock_obj(
+        id=athlete_id,
+        name="Alex",
+        preferred_sports=["Run", "Ride"],
+        weekly_training_hours=6.0,
+        training_preferences=mock_prefs,
+        ftp=None,
+        threshold_pace=None,
+        weight=70.0,
+        max_hr=None,
+        lthr=None,
+    )
+    db = AsyncMock()
+    db.execute.side_effect = [
+        MagicMock(scalar_one_or_none=MagicMock(return_value=mock_athlete)),
+        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))),
+        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))),
+    ]
+
+    with patch.dict("os.environ", {"AI_API_KEY": "", "AI_API_URL": ""}, clear=True):
+        qa_res = await generate_adaptive_plan(
+            db,
+            athlete_id,
+            start_date=monday_start,
+            duration_days=7,
+            user_prompt="Am I overtraining right now?",
+        )
+
+    assert qa_res["mode"] == "chat"
+    assert qa_res["workouts"] == []
+    assert "CTL" in qa_res["reasoning"]
+
+    from app.services.auth_service import get_current_athlete
+    from app.models.athlete import Athlete
+
+    mock_athlete = mock_obj(id=athlete_id, spec=Athlete)
+    async with mock_app() as client:
+        app.dependency_overrides[get_current_athlete] = lambda: mock_athlete
+        with patch("app.api.routers.ai.generate_adaptive_plan", new_callable=AsyncMock) as mock_gen:
+            mock_gen.return_value = {"athlete_id": str(athlete_id), "mode": "plan", "workouts": []}
+            res = await client.post(
+                f"/myactivities/ai/generate-plan?start_date={quote(monday_start.isoformat())}&user_prompt=Shorten+Wednesday",
+                json={
+                    "chat_history": [{"role": "user", "content": "Plan this week"}],
+                    "draft_plan": {"workouts": [{"day_offset": 2, "name": "Tempo Run", "sport_type": "Run", "duration_min": 50}]},
+                },
+            )
+            assert res.status_code == 200
+            assert "chat_history" in mock_gen.call_args.kwargs
+            assert "draft_plan" in mock_gen.call_args.kwargs
+
+
+@pytest.mark.asyncio
+async def test_ai_parallel_multiweek_interleave_and_backup_model():
+    """Verify parallel 14-day generation, interleaving safety net, and AIClient backup model fallback."""
+    from app.ai.planner_service import generate_adaptive_plan, _interleave_clumped_workouts, _has_sport_clump
+    from app.ai.client import AIClient
+
+    # 1. Deterministic interleaving breaks up Push, Pull, Legs, Run, Run, Run
+    clumped = [
+        {"day_offset": 0, "planned_date": "2026-03-02T00:00:00+00:00", "name": "Push", "sport_type": "WeightTraining", "duration_min": 50},
+        {"day_offset": 1, "planned_date": "2026-03-03T00:00:00+00:00", "name": "Pull", "sport_type": "WeightTraining", "duration_min": 50},
+        {"day_offset": 2, "planned_date": "2026-03-04T00:00:00+00:00", "name": "Legs", "sport_type": "WeightTraining", "duration_min": 50},
+        {"day_offset": 3, "planned_date": "2026-03-05T00:00:00+00:00", "name": "Run 1", "sport_type": "Run", "duration_min": 45},
+        {"day_offset": 4, "planned_date": "2026-03-06T00:00:00+00:00", "name": "Run 2", "sport_type": "Run", "duration_min": 45},
+        {"day_offset": 5, "planned_date": "2026-03-07T00:00:00+00:00", "name": "Run 3", "sport_type": "Run", "duration_min": 60},
+    ]
+    assert _has_sport_clump(clumped) is True
+    fixed = _interleave_clumped_workouts(clumped)
+    assert _has_sport_clump(fixed) is False
+    assert [w["day_offset"] for w in fixed] == [0, 1, 2, 3, 4, 5]
+
+    # 2. Parallel 14-day chunking calls generate_json twice (Week 1 + Week 2)
+    monday_start = datetime(2026, 3, 2, 0, 0, 0, tzinfo=timezone.utc)
+    mock_prefs = mock_obj(max_days_per_week=6, rest_day_preference=[], split_notes="", sport_targets={})
+    mock_athlete = mock_obj(
+        id=athlete_id,
+        name="Alex",
+        preferred_sports=["Run", "Ride"],
+        weekly_training_hours=6.0,
+        training_preferences=mock_prefs,
+        ftp=None,
+        threshold_pace=None,
+        weight=70.0,
+        max_hr=None,
+        lthr=None,
+    )
+    db = AsyncMock()
+    db.execute.side_effect = [
+        MagicMock(scalar_one_or_none=MagicMock(return_value=mock_athlete)),
+        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))),
+        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))),
+    ]
+
+    def fake_week_output(sys_p, usr_p, timeout=35.0):
+        return {
+            "mode": "plan",
+            "reasoning": "Week block",
+            "remove_workout_ids": [],
+            "workouts": [
+                {
+                    "day_offset": d,
+                    "name": "Push" if d % 2 == 0 else "Easy Run",
+                    "sport_type": "WeightTraining" if d % 2 == 0 else "Run",
+                    "duration_min": 45,
+                }
+                for d in range(7)
+            ],
+        }
+
+    with patch("app.ai.planner_service.AIClient.generate_json", side_effect=fake_week_output) as mock_gen_json:
+        plan_14 = await generate_adaptive_plan(
+            db,
+            athlete_id,
+            start_date=monday_start,
+            duration_days=14,
+            user_prompt="Create 2 weeks of gym and running",
+        )
+    assert mock_gen_json.call_count == 2
+    assert len(plan_14["workouts"]) == 14
+    assert [w["day_offset"] for w in plan_14["workouts"]] == list(range(14))
+
+    # 3. Backup model routing when primary raises
+    client = AIClient(api_key="k", api_url="http://localhost:11434/v1", model="slow-model", backup_model="fast-model")
+    with patch.object(client, "_call_provider", new_callable=AsyncMock) as mock_call:
+        mock_call.side_effect = [RuntimeError("timeout"), {"reasoning": "Backup OK", "workouts": []}]
+        res = await client.generate_json("sys", "usr")
+        assert res["reasoning"] == "Backup OK"
+        assert mock_call.call_count == 2
+        assert mock_call.call_args_list[1][0][2] == "fast-model"
+
+
+@pytest.mark.asyncio
+async def test_ai_draft_preserves_sports_and_targeted_easy_run_template():
+    """Verify draft refinement preserves draft sports and targeted easy run selects Easy template."""
+    from app.ai.planner_service import generate_adaptive_plan
+    from app.ai.client import AIClient
+
+    monday_start = datetime(2026, 3, 2, 0, 0, 0, tzinfo=timezone.utc)
+    mock_prefs = mock_obj(max_days_per_week=6, rest_day_preference=[], split_notes="", sport_targets={})
+    mock_athlete = mock_obj(
+        id=athlete_id,
+        name="Alex",
+        preferred_sports=["Run", "Ride"],
+        weekly_training_hours=6.0,
+        training_preferences=mock_prefs,
+        ftp=None,
+        threshold_pace=None,
+        weight=70.0,
+        max_hr=None,
+        lthr=None,
+    )
+    db = AsyncMock()
+    db.execute.side_effect = [
+        MagicMock(scalar_one_or_none=MagicMock(return_value=mock_athlete)),
+        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))),
+        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))),
+    ]
+
+    draft = {
+        "workouts": [
+            {"day_offset": 0, "name": "Push Day", "sport_type": "WeightTraining", "duration_min": 50},
+            {"day_offset": 1, "name": "Easy Run", "sport_type": "Run", "duration_min": 40},
+            {"day_offset": 2, "name": "Pull Day", "sport_type": "WeightTraining", "duration_min": 50},
+        ]
+    }
+    llm_edited = {
+        "mode": "plan",
+        "reasoning": "Shortened Wednesday Pull Day.",
+        "remove_workout_ids": [],
+        "workouts": [
+            {"day_offset": 0, "name": "Push Day", "sport_type": "WeightTraining", "duration_min": 50},
+            {"day_offset": 1, "name": "Easy Run", "sport_type": "Run", "duration_min": 40},
+            {"day_offset": 2, "name": "Pull Day", "sport_type": "WeightTraining", "duration_min": 30},
+        ],
+    }
+
+    with patch("app.ai.planner_service.AIClient.generate_json", new_callable=AsyncMock) as mock_gen:
+        mock_gen.return_value = llm_edited
+        refined = await generate_adaptive_plan(
+            db,
+            athlete_id,
+            start_date=monday_start,
+            duration_days=7,
+            user_prompt="Make Wednesday shorter (30 min)",
+            draft_plan=draft,
+        )
+
+    assert refined["workouts"][2]["sport_type"] == "WeightTraining"
+    assert refined["workouts"][2]["duration_min"] == 30
+
+    # Targeted easy run template selection in fallback
+    fb = AIClient(api_url="")
+    easy_res = await fb.generate_json(
+        "sys",
+        f"Preferred Sports: ['Run', 'Ride']\nAthlete Request / Chat Prompt: Change Thursday's workout to a 40 min easy run\nPlan start date: {monday_start.isoformat()}\nDuration: 7 days",
+    )
+    assert len(easy_res["workouts"]) == 1
+    assert "Easy" in easy_res["workouts"][0]["name"]
+    assert easy_res["workouts"][0]["target_duration_min"] == 40
+
+
+
+
 
 
 

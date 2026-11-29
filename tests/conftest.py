@@ -14,11 +14,13 @@ if str(SRC) not in sys.path:
 from app.main import app
 from app.db.session import get_db
 from app.models.athlete import Athlete
+from app.core.security_middleware import rate_limiter
 
 
 @asynccontextmanager
 async def mock_app():
     """Async context manager providing an HTTPX test client with mocked DB."""
+    rate_limiter.reset()
     mock_db = AsyncMock()
 
     async def override_get_db():
