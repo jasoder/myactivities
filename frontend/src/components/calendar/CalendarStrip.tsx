@@ -1,24 +1,27 @@
 import React, { useState, useRef } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   ChevronLeft,
   ChevronRight,
   RotateCcw,
   Sparkles,
   Plus,
-  Bike,
-  Footprints,
-  Waves,
-  Dumbbell,
   CheckCircle2,
   AlertCircle,
   CalendarDays,
-  Moon
+  ArrowUp,
+  ArrowDown,
+  ArrowUpDown,
 } from "lucide-react";
+import { api, unwrap } from "../../api/client";
+import { getSportIcon } from "../../utils/sports";
 import { useActivities } from "../../hooks/useQueries";
 import { WorkoutDetailInline } from "../workout/WorkoutDetailInline";
 import {
   getMonday,
   addDays,
+  buildDayShiftUpdate,
+  buildTimestampUpdate,
   formatISODate,
   formatDateLabel,
   isSameDay,
@@ -39,6 +42,11 @@ export const CalendarStrip: React.FC<CalendarStripProps> = ({
   onOpenAddWorkout,
 }) => {
   const [expandedActivityId, setExpandedActivityId] = useState<string | null>(null);
+  const [isMoveMode, setIsMoveMode] = useState(false);
+  const [isReordering, setIsReordering] = useState(false);
+  const [lastMovedId, setLastMovedId] = useState<string | null>(null);
+  const movedTimerRef = useRef<number | null>(null);
+  const queryClient = useQueryClient();
 
   // Swipe gesture tracking
   const touchStartX = useRef<number | null>(null);
@@ -67,6 +75,91 @@ export const CalendarStrip: React.FC<CalendarStripProps> = ({
     setExpandedActivityId(null);
   };
 
+  const handleMoveEvent = async (
+    dayEventsList: typeof events,
+    idx: number,
+    direction: -1 | 1
+  ) => {
+    if (isReordering) return;
+    const current = dayEventsList[idx];
+    if (current.status === "completed") return;
+    setIsReordering(true);
+    try {
+      setLastMovedId(current.id);
+      if (movedTimerRef.current) window.clearTimeout(movedTimerRef.current);
+      movedTimerRef.current = window.setTimeout(() => setLastMovedId(null), 650);
+      const targetIdx = idx + direction;
+      const neighbor =
+        targetIdx >= 0 && targetIdx < dayEventsList.length ? dayEventsList[targetIdx] : null;
+      const canSwapInDay = neighbor !== null && neighbor.status !== "completed";
+
+      const patchActivity = async (activityId: string, body: ReturnType<typeof buildTimestampUpdate>) =>
+        unwrap(
+          await api.PUT("/myactivities/activities/{activity_id}", {
+            params: { path: { activity_id: activityId } },
+            body,
+          }),
+          "Failed to move activity"
+        );
+
+      if (!canSwapInDay) {
+        const updateBody = buildDayShiftUpdate(current.date, current.status, direction);
+        queryClient.setQueryData<typeof events>(["activities", startDateStr, endDateStr], (old) =>
+          (old || [])
+            .map((ev) => (ev.id === current.id ? { ...ev, date: updateBody.planned_date } : ev))
+            .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
+        );
+        await patchActivity(current.id, updateBody);
+      } else {
+        const curMs = new Date(current.date).getTime();
+        const nbrMs = new Date(neighbor.date).getTime();
+
+        if (curMs !== nbrMs) {
+          queryClient.setQueryData<typeof events>(["activities", startDateStr, endDateStr], (old) =>
+            (old || [])
+              .map((ev) => {
+                if (ev.id === current.id) return { ...ev, date: neighbor.date };
+                if (ev.id === neighbor.id) return { ...ev, date: current.date };
+                return ev;
+              })
+              .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
+          );
+          await Promise.all([
+            patchActivity(current.id, buildTimestampUpdate(neighbor.date, current.status)),
+            patchActivity(neighbor.id, buildTimestampUpdate(current.date, neighbor.status)),
+          ]);
+        } else {
+          const movableDay = dayEventsList.filter((e) => e.status !== "completed");
+          const mIdx = movableDay.findIndex((e) => e.id === current.id);
+          const mTarget = movableDay.findIndex((e) => e.id === neighbor.id);
+          const reordered = [...movableDay];
+          [reordered[mIdx], reordered[mTarget]] = [reordered[mTarget], reordered[mIdx]];
+          const dayStr = formatISODate(new Date(current.date));
+          const slotMap = new Map(
+            reordered.map((item, slotIdx) => [
+              item.id,
+              `${dayStr}T${String(10 + slotIdx).padStart(2, "0")}:00:00Z`,
+            ])
+          );
+          queryClient.setQueryData<typeof events>(["activities", startDateStr, endDateStr], (old) =>
+            (old || [])
+              .map((ev) => (slotMap.has(ev.id) ? { ...ev, date: slotMap.get(ev.id)! } : ev))
+              .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
+          );
+          await Promise.all(
+            reordered.map((item) =>
+              patchActivity(item.id, buildTimestampUpdate(slotMap.get(item.id)!, item.status))
+            )
+          );
+        }
+      }
+
+      await queryClient.invalidateQueries({ queryKey: ["activities"] });
+    } finally {
+      setIsReordering(false);
+    }
+  };
+
   // Touch Swipe handlers
   const handleTouchStart = (e: React.TouchEvent) => {
     touchStartX.current = e.targetTouches[0].clientX;
@@ -89,24 +182,6 @@ export const CalendarStrip: React.FC<CalendarStripProps> = ({
   };
 
   const days = Array.from({ length: 7 }).map((_, idx) => addDays(currentMonday, idx));
-
-  const getSportIcon = (type?: string | null, title?: string | null) => {
-    const t = (type || "").toLowerCase();
-    const titleLower = (title || "").toLowerCase();
-    if (t === "other" || t.includes("rest") || titleLower.includes("rest")) {
-      return <Moon className="w-3.5 h-3.5 text-[#6272a4]" />;
-    }
-    if (t.includes("run") || t.includes("jog")) {
-      return <Footprints className="w-3.5 h-3.5 text-[#50fa7b]" />;
-    }
-    if (t.includes("ride") || t.includes("bike") || t.includes("cycl")) {
-      return <Bike className="w-3.5 h-3.5 text-[#8be9fd]" />;
-    }
-    if (t.includes("swim")) {
-      return <Waves className="w-3.5 h-3.5 text-[#bd93f9]" />;
-    }
-    return <Dumbbell className="w-3.5 h-3.5 text-[#ffb86c]" />;
-  };
 
   const getStatusBadge = (status: string) => {
     switch (status) {
@@ -139,13 +214,13 @@ export const CalendarStrip: React.FC<CalendarStripProps> = ({
 
   return (
     <div
-      className="w-full max-w-4xl mx-auto px-4 py-6"
+      className="w-full max-w-4xl mx-auto px-3 sm:px-4 pt-1 sm:pt-2 pb-2 sm:pb-3 flex-1 flex flex-col"
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
     >
       {/* Calendar Header Navigation */}
-      <div className="flex items-center justify-between mb-5">
+      <div className="sticky top-12 sm:top-14 z-20 bg-[#282a36]/95 backdrop-blur-md -mx-3 sm:-mx-4 px-3 sm:px-4 py-1.5 sm:py-2.5 mb-1.5 sm:mb-2.5 border-b border-[#44475a]/40 flex items-center justify-between">
         <div className="flex items-center gap-2">
           <CalendarDays className="w-4 h-4 text-[#bd93f9]" />
           <h2 className="text-sm sm:text-base font-semibold text-[#f8f8f2]">
@@ -164,6 +239,19 @@ export const CalendarStrip: React.FC<CalendarStripProps> = ({
 
         <div className="flex items-center gap-1">
           <button
+            type="button"
+            onClick={() => setIsMoveMode((v) => !v)}
+            aria-label={isMoveMode ? "Done moving activities" : "Edit activity days"}
+            className={`px-2 py-1 rounded-md text-xs font-medium flex items-center gap-1 border transition-all mr-1 ${
+              isMoveMode
+                ? "bg-[#bd93f9] text-[#282a36] border-[#bd93f9]"
+                : "bg-[#44475a]/40 hover:bg-[#44475a] text-[#f8f8f2] border-[#44475a]/60"
+            }`}
+          >
+            <ArrowUpDown className="w-3.5 h-3.5" />
+            <span>{isMoveMode ? "Done" : "Edit"}</span>
+          </button>
+          <button
             onClick={handlePrevWeek}
             aria-label="Previous week"
             className="p-1.5 rounded-md bg-[#44475a]/40 hover:bg-[#44475a] text-[#f8f8f2] transition-all border border-[#44475a]/60"
@@ -181,7 +269,7 @@ export const CalendarStrip: React.FC<CalendarStripProps> = ({
       </div>
 
       {/* 7-Day Microcycle Strip */}
-      <div className="space-y-2.5">
+      <div className="flex-1 flex flex-col gap-1 sm:gap-1.5">
         {days.map((dayDate, dayIdx) => {
           const isToday = isSameDay(dayDate, new Date());
           const dateISO = formatISODate(dayDate);
@@ -195,37 +283,43 @@ export const CalendarStrip: React.FC<CalendarStripProps> = ({
           return (
             <div
               key={dateISO}
-              className={`rounded-lg border transition-all ${
+              className={`flex-1 min-h-[2.6rem] sm:min-h-[3.25rem] flex flex-col justify-center rounded-lg border transition-all ${
                 isToday
                   ? "bg-[#44475a]/30 border-[#bd93f9]/50 shadow-sm"
                   : "bg-[#44475a]/15 border-[#44475a]/50 hover:border-[#6272a4]/50"
-              } p-3`}
+              } px-2 py-1 sm:px-2.5 sm:py-2`}
             >
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 {/* Day Header Info */}
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
                   <div
-                    className={`w-8 h-8 rounded-md flex flex-col items-center justify-center font-mono font-bold transition-all ${
+                    className={`w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded-md flex flex-col items-center justify-center font-mono font-bold transition-all ${
                       isToday
                         ? "bg-[#bd93f9] text-[#282a36]"
                         : "bg-[#1e1f29] text-[#6272a4] border border-[#44475a]/60"
                     }`}
                   >
-                    <span className="text-[9px] uppercase leading-none font-semibold">
+                    <span className="text-[8px] sm:text-[9px] uppercase leading-none font-semibold">
                       {DAY_NAMES[dayIdx]}
                     </span>
-                    <span className="text-xs leading-none mt-0.5">{dayDate.getDate()}</span>
+                    <span className="text-[10px] sm:text-[11px] leading-none mt-0.5">{dayDate.getDate()}</span>
                   </div>
 
-                  <span className="text-xs font-mono text-[#6272a4]">
+                  <span className="text-[11px] sm:text-xs font-mono text-[#6272a4] shrink-0">
                     {formatDateLabel(dayDate)}
                   </span>
+
+                  {dayEvents.length === 0 && (
+                    <span className="text-[10px] sm:text-[11px] text-[#6272a4]/70 italic truncate">
+                      · Rest
+                    </span>
+                  )}
                 </div>
 
                 {/* Day Add Workout Trigger */}
                 <button
                   onClick={() => onOpenAddWorkout(dayDate)}
-                  className="px-1.5 py-1 rounded text-[#6272a4] hover:text-[#bd93f9] hover:bg-[#44475a]/50 transition-all text-xs flex items-center gap-1 border border-transparent hover:border-[#44475a]"
+                  className="p-1 sm:px-1.5 sm:py-1 rounded text-[#6272a4] hover:text-[#bd93f9] hover:bg-[#44475a]/50 transition-all text-xs flex items-center gap-1 border border-transparent hover:border-[#44475a] shrink-0"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline text-[11px]">Add</span>
@@ -233,9 +327,9 @@ export const CalendarStrip: React.FC<CalendarStripProps> = ({
               </div>
 
               {/* Day Workouts Cards */}
-              <div className="mt-2 space-y-1.5">
-                {dayEvents.length > 0 ? (
-                  dayEvents.map((event) => {
+              {dayEvents.length > 0 && (
+                <div className="mt-1 sm:mt-1.5 space-y-1">
+                  {dayEvents.map((event, eventIdx) => {
                     const isExpanded = expandedActivityId === event.id;
                     const durationMin = event.data?.duration_s
                       ? Math.round(event.data.duration_s / 60)
@@ -245,33 +339,75 @@ export const CalendarStrip: React.FC<CalendarStripProps> = ({
                       : null;
 
                     return (
-                      <div key={event.id} className="w-full">
-                        <button
-                          type="button"
-                          onClick={() => setExpandedActivityId(isExpanded ? null : event.id)}
-                          className={`w-full text-left p-2.5 rounded-md border transition-all flex items-center justify-between gap-3 ${
-                            isExpanded
-                              ? "bg-[#1e1f29] border-[#bd93f9]/70 shadow-sm"
-                              : "bg-[#1e1f29]/70 border-[#44475a]/60 hover:bg-[#1e1f29] hover:border-[#6272a4]/70"
-                          }`}
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <div className="p-1 rounded bg-[#44475a]/40 shrink-0">
-                              {getSportIcon(event.type, event.title)}
-                            </div>
-                            <div className="truncate">
-                              <p className="text-xs font-medium text-[#f8f8f2] truncate">
-                                {event.title || "Untitled Activity"}
-                              </p>
-                              <div className="flex items-center gap-2 text-[10px] font-mono text-[#6272a4] mt-0.5">
-                                {durationMin ? <span>{durationMin} min</span> : null}
-                                {distanceKm ? <span>{distanceKm} km</span> : null}
+                      <div
+                        key={event.id}
+                        className={`w-full rounded-md ${
+                          lastMovedId === event.id ? "animate-activity-moved" : ""
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setExpandedActivityId(isExpanded ? null : event.id)}
+                            className={`flex-1 min-w-0 text-left px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-md border transition-all flex items-center justify-between gap-2 sm:gap-3 ${
+                              isExpanded
+                                ? "bg-[#1e1f29] border-[#bd93f9]/70 shadow-sm"
+                                : "bg-[#1e1f29]/70 border-[#44475a]/60 hover:bg-[#1e1f29] hover:border-[#6272a4]/70"
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <div className="p-1 rounded bg-[#44475a]/40 shrink-0">
+                                {getSportIcon(event.type, event.title)}
+                              </div>
+                              <div className="truncate flex items-center gap-2">
+                                <p className="text-xs font-medium text-[#f8f8f2] truncate">
+                                  {event.title || "Untitled Activity"}
+                                </p>
+                                {(durationMin || distanceKm) && (
+                                  <div className="flex items-center gap-1.5 text-[10px] font-mono text-[#6272a4] shrink-0">
+                                    {durationMin ? <span>{durationMin}m</span> : null}
+                                    {distanceKm ? <span>{distanceKm}km</span> : null}
+                                  </div>
+                                )}
                               </div>
                             </div>
-                          </div>
 
-                          <div className="shrink-0">{getStatusBadge(event.status)}</div>
-                        </button>
+                            <div className="shrink-0">{getStatusBadge(event.status)}</div>
+                          </button>
+
+                          {isMoveMode && event.status !== "completed" && (
+                            <div className="flex items-center rounded-md border border-[#44475a] bg-[#1e1f29] overflow-hidden shrink-0">
+                              <button
+                                type="button"
+                                disabled={isReordering}
+                                onClick={() => handleMoveEvent(dayEvents, eventIdx, -1)}
+                                title={eventIdx > 0 ? "Move up in day" : "Move to previous day"}
+                                aria-label={eventIdx > 0 ? "Move up in day" : "Move to previous day"}
+                                className="p-1.5 text-[#8be9fd] hover:bg-[#44475a]/60 border-r border-[#44475a]/60 disabled:opacity-50"
+                              >
+                                <ArrowUp className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isReordering}
+                                onClick={() => handleMoveEvent(dayEvents, eventIdx, 1)}
+                                title={
+                                  eventIdx < dayEvents.length - 1
+                                    ? "Move down in day"
+                                    : "Move to next day"
+                                }
+                                aria-label={
+                                  eventIdx < dayEvents.length - 1
+                                    ? "Move down in day"
+                                    : "Move to next day"
+                                }
+                                className="p-1.5 text-[#8be9fd] hover:bg-[#44475a]/60 disabled:opacity-50"
+                              >
+                                <ArrowDown className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
 
                         {/* Inline Detail Expansion */}
                         {isExpanded && (
@@ -282,13 +418,9 @@ export const CalendarStrip: React.FC<CalendarStripProps> = ({
                         )}
                       </div>
                     );
-                  })
-                ) : (
-                  <div className="py-1.5 text-center text-[11px] text-[#6272a4]/70 italic">
-                    Rest or unstructured day
-                  </div>
-                )}
-              </div>
+                  })}
+                </div>
+              )}
             </div>
           );
         })}
