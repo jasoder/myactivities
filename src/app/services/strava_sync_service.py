@@ -8,7 +8,8 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional, Dict, Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy import select, func
 
 from app.models.athlete import Athlete
 from app.models.activities import Activity, ActivityMetric, ActivityStatus
@@ -73,7 +74,19 @@ async def sync_athlete_activities(
 
     # Omit `after` on force sync so Strava returns the newest activities first (descending)
     # rather than ascending chronologically from an arbitrary historical timestamp.
-    after = None if force else athlete.last_synced_at
+    after = None
+    if not force:
+        after = getattr(athlete, "last_synced_at", None)
+        if after is None:
+            latest_res = await db.execute(
+                select(func.max(Activity.actual_date)).where(
+                    Activity.athlete_id == athlete_id,
+                    Activity.source == ActivitySource.strava,
+                )
+            )
+            latest_dt = latest_res.scalar_one_or_none()
+            if isinstance(latest_dt, datetime):
+                after = latest_dt
 
     # Create Strava client and fetch activities
     strava_client = StravaClient(access_token)
@@ -102,15 +115,16 @@ async def sync_athlete_activities(
     finally:
         await strava_client.client.aclose()
 
-    # Update last synced timestamp
-    athlete.last_synced_at = datetime.now(timezone.utc)
+    synced_at = datetime.now(timezone.utc)
+    if hasattr(athlete, "last_synced_at"):
+        athlete.last_synced_at = synced_at
     await db.commit()
 
     return {
         'processed': processed,
         'new': new_count,
         'skipped': skipped,
-        'last_synced_at': athlete.last_synced_at.isoformat()
+        'last_synced_at': synced_at.isoformat()
     }
 
 
@@ -172,48 +186,52 @@ async def _upsert_strava_activity(
             else:
                 matched_plan = candidates[0]
 
-    if matched_plan:
-        # Update existing planned activity to completed
-        activity = matched_plan
-        activity.status = ActivityStatus.completed
-        activity.actual_date = start_date
-        activity.matched_strava_activity_id = strava_id
-        activity.strava_activity_id = strava_id
-        activity.source = ActivitySource.strava
-        activity.last_sync = datetime.now(timezone.utc)
-    else:
-        # Create new completed Activity (leave external_id=None; Strava upload filenames like
-        # "myActivityfile.fit" are not unique, whereas strava_activity_id is unique)
-        activity = Activity(
-            athlete_id=athlete_id,
-            strava_activity_id=strava_id,
-            source=ActivitySource.strava,
-            status=ActivityStatus.completed,
-            name=activity_data.get("name"),
-            sport_type=sport_type,
-            description=activity_data.get("description"),
-            duration_min=duration_min,
-            distance_m=distance_m,
-            actual_date=start_date,
-            last_sync=datetime.now(timezone.utc),
-        )
-        db.add(activity)
+    try:
+        async with db.begin_nested():
+            if matched_plan:
+                # Update existing planned activity to completed
+                activity = matched_plan
+                activity.status = ActivityStatus.completed
+                activity.actual_date = start_date
+                activity.matched_strava_activity_id = strava_id
+                activity.strava_activity_id = strava_id
+                activity.source = ActivitySource.strava
+                activity.last_sync = datetime.now(timezone.utc)
+            else:
+                # Create new completed Activity (leave external_id=None; Strava upload filenames like
+                # "myActivityfile.fit" are not unique, whereas strava_activity_id is unique)
+                activity = Activity(
+                    athlete_id=athlete_id,
+                    strava_activity_id=strava_id,
+                    source=ActivitySource.strava,
+                    status=ActivityStatus.completed,
+                    name=activity_data.get("name"),
+                    sport_type=sport_type,
+                    description=activity_data.get("description"),
+                    duration_min=duration_min,
+                    distance_m=distance_m,
+                    actual_date=start_date,
+                    last_sync=datetime.now(timezone.utc),
+                )
+                db.add(activity)
 
-    # Attach / update ActivityMetric
-    metric = ActivityMetric(
-        distance_m=distance_m,
-        duration_min=duration_min,
-        elevation_gain_m=float(activity_data.get("total_elevation_gain")) if activity_data.get("total_elevation_gain") is not None else None,
-        average_speed_mps=float(activity_data.get("average_speed")) if activity_data.get("average_speed") is not None else None,
-        average_hr_bpm=float(activity_data.get("average_heartrate")) if activity_data.get("average_heartrate") is not None else None,
-        max_hr_bpm=float(activity_data.get("max_heartrate")) if activity_data.get("max_heartrate") is not None else None,
-        average_power_w=float(activity_data.get("average_watts")) if activity_data.get("average_watts") is not None else None,
-        calories_kcal=float(activity_data.get("calories")) if activity_data.get("calories") is not None else None,
-        device_name=activity_data.get("device_name"),
-    )
-    activity.metrics = metric
+            # Attach / update ActivityMetric
+            metric = ActivityMetric(
+                distance_m=distance_m,
+                duration_min=duration_min,
+                elevation_gain_m=float(activity_data.get("total_elevation_gain")) if activity_data.get("total_elevation_gain") is not None else None,
+                average_speed_mps=float(activity_data.get("average_speed")) if activity_data.get("average_speed") is not None else None,
+                average_hr_bpm=float(activity_data.get("average_heartrate")) if activity_data.get("average_heartrate") is not None else None,
+                max_hr_bpm=float(activity_data.get("max_heartrate")) if activity_data.get("max_heartrate") is not None else None,
+                average_power_w=float(activity_data.get("average_watts")) if activity_data.get("average_watts") is not None else None,
+                calories_kcal=float(activity_data.get("calories")) if activity_data.get("calories") is not None else None,
+                device_name=activity_data.get("device_name"),
+            )
+            activity.metrics = metric
 
-    await db.flush()  # Flush to get the ID
+            await db.flush()  # Flush inside savepoint so concurrent duplicate inserts roll back safely
+    except IntegrityError:
+        return None
 
     return {
         'id': str(activity.id),

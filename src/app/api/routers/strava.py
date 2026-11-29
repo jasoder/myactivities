@@ -87,10 +87,11 @@ async def sync_strava_activities(
     db: AsyncSession = Depends(get_db),
 ):
     """Sync Strava activities for the authenticated athlete."""
+    athlete_id = str(current_athlete.id)
     try:
         from app.services.strava_sync_service import sync_athlete_activities
-        result = await sync_athlete_activities(str(current_athlete.id), db, force=force, limit=limit)
-        audit_log("strava_sync", athlete_id=current_athlete.id, new=result.get("new", 0))
+        result = await sync_athlete_activities(athlete_id, db, force=force, limit=limit)
+        audit_log("strava_sync", athlete_id=athlete_id, new=result.get("new", 0))
         return {
             "message": "Sync completed",
             "processed": result.get("processed", 0),
@@ -99,9 +100,11 @@ async def sync_strava_activities(
             "last_synced_at": result.get("last_synced_at"),
         }
     except ValueError:
+        await db.rollback()
         raise HTTPException(status_code=400, detail="Strava account is not connected or tokens are invalid.")
     except Exception:
-        logger.exception("Strava sync failed for athlete_id=%s", current_athlete.id)
+        await db.rollback()
+        logger.exception("Strava sync failed for athlete_id=%s", athlete_id)
         raise HTTPException(status_code=500, detail="Strava sync failed.")
 
 
