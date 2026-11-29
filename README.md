@@ -18,6 +18,10 @@ docker compose up --build -d
 - Stop containers: `docker compose down`
 - PostgreSQL shell: `docker compose exec db psql -U postgres -d myactivities-test`
 
+## Deploy on Vercel
+
+`vercel.json` deploys `frontend/` (Vite) and `Dockerfile` (FastAPI) together under one domain (`/api/v1/*` -> backend, `/*` -> frontend). Attach a managed PostgreSQL database (e.g. Neon or Supabase) and set `DATABASE_URL` and `JWT_SECRET_KEY` in Vercel project environment variables.
+
 ## Local Development
 
 ### Backend
@@ -72,13 +76,15 @@ npm run build    # Type-check and production build
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `DATABASE_URL` | `postgresql+asyncpg://postgres:myactivities@db:5432/myactivities-test` | Async PostgreSQL URL |
-| `SECRET_KEY` | `dev-secret-key-change-in-production` | JWT signing key |
+| `JWT_SECRET_KEY` | `dev-insecure-secret-key-...` | JWT signing key (set in prod) |
+| `DB_POOL_MODE` | - | Set `null` for serverless `NullPool` |
 | `STRAVA_CLIENT_ID` | - | Strava OAuth client ID |
 | `STRAVA_CLIENT_SECRET` | - | Strava OAuth client secret |
 | `STRAVA_VERIFY_TOKEN` | `STRAVA_WEBHOOK_VERIFY_TOKEN` | Strava webhook verify token |
 | `AI_API_URL` | - | OpenAI-compatible or Anthropic endpoint |
 | `AI_API_KEY` | - | AI provider API key |
 | `AI_MODEL` | - | AI model name |
+| `AI_BACKUP_MODEL` | - | Optional fast fallback model before built-in planner |
 | `ALLOWED_ORIGINS` | `http://localhost:5173,...` | Comma-separated CORS origins |
 
 ## License
