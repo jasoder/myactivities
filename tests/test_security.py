@@ -67,6 +67,11 @@ async def test_strava_oauth_state_and_redirect_uri_validation():
             assert good_redirect.status_code == 200
             assert "state=" in good_redirect.json()["auth_url"]
 
+            root_redirect = await client.get(
+                f"/myactivities/strava/auth-url?redirect_uri={quote('http://localhost:5173/')}&nonce=abc"
+            )
+            assert root_redirect.status_code == 200
+
         bad_state = await client.post(
             f"/myactivities/strava/oauth/callback?code=abc&state={quote(other_athlete_state)}"
         )

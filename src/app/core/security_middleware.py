@@ -192,11 +192,13 @@ def validate_strava_redirect_uri(redirect_uri: str) -> str:
             "http://localhost:3000",
             "http://127.0.0.1:3000",
         ]
-        allowed = {f"{origin}/strava-callback" for origin in origins}
+        allowed: set[str] = set()
+        for origin in origins:
+            allowed.update({origin, f"{origin}/", f"{origin}/strava-callback"})
         for vercel_env in ("VERCEL_URL", "VERCEL_PROJECT_PRODUCTION_URL"):
             host = os.getenv(vercel_env, "").strip().rstrip("/")
             if host:
-                allowed.add(f"https://{host}/strava-callback")
+                allowed.update({f"https://{host}", f"https://{host}/", f"https://{host}/strava-callback"})
 
     if redirect_uri not in allowed:
         raise HTTPException(status_code=400, detail="Unrecognized redirect_uri.")

@@ -22,6 +22,10 @@ const queryClient = new QueryClient({
   },
 });
 
+const isStravaCallbackUrl = (pathname: string, params: URLSearchParams) =>
+  pathname === "/strava-callback" ||
+  (params.has("state") && (params.has("code") || params.has("error")));
+
 const Dashboard: React.FC = () => {
   const { athlete, isLoading } = useAuth();
   const qc = useQueryClient();
@@ -35,8 +39,8 @@ const Dashboard: React.FC = () => {
   const [activeWeekStart, setActiveWeekStart] = useState<Date>(() => getMonday(new Date()));
 
   useEffect(() => {
-    if (!athlete || window.location.pathname !== "/strava-callback") return;
     const params = new URLSearchParams(window.location.search);
+    if (!athlete || !isStravaCallbackUrl(window.location.pathname, params)) return;
     const code = params.get("code");
     const returnedState = params.get("state");
     const expectedState = sessionStorage.getItem("strava_oauth_state");
@@ -74,7 +78,8 @@ const Dashboard: React.FC = () => {
 
   useEffect(() => {
     if (!athlete?.id || !athlete.strava_connected) return;
-    if (window.location.pathname === "/strava-callback") return;
+    const params = new URLSearchParams(window.location.search);
+    if (isStravaCallbackUrl(window.location.pathname, params)) return;
     if (autoSyncedAthleteRef.current === athlete.id) return;
     autoSyncedAthleteRef.current = athlete.id;
 

@@ -114,7 +114,7 @@ const SettingsForm: React.FC<{
 
   const handleConnectStrava = async () => {
     try {
-      const redirectUri = `${window.location.origin}/strava-callback`;
+      const redirectUri = `${window.location.origin}/`;
       const nonce = crypto.randomUUID();
       const { data, error } = await api.GET("/myactivities/strava/auth-url", {
         params: { query: { redirect_uri: redirectUri, nonce } },
