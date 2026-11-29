@@ -199,3 +199,15 @@ async def test_upstash_rate_limiter_and_fallback():
                 upstash_behavior["error"] = RuntimeError("network unreachable")
                 fallback_resp = await client.post("/myactivities/auth/login", json={"email": "a@b.com", "password": "wrong"})
                 assert fallback_resp.status_code == 401
+
+
+def test_normalize_database_url_neon_params():
+    """Verify Neon postgres:// scheme, sslmode, and channel_binding are normalized for asyncpg."""
+    from app.db.base import normalize_database_url
+
+    raw = "postgresql://user:p%40ss@ep-cool.eu-central-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
+    normalized = normalize_database_url(raw)
+    assert normalized == "postgresql+asyncpg://user:p%40ss@ep-cool.eu-central-1.aws.neon.tech/neondb?ssl=require"
+
+    local = "postgresql+asyncpg://postgres:pw@localhost:5432/db"
+    assert normalize_database_url(local) == local
