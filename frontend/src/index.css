@@ -36,6 +36,15 @@ dialog::backdrop {
       transform: none;
     }
   }
+
+  .date-input::-webkit-date-and-time-value {
+    text-align: left;
+  }
+
+  .date-input::-webkit-calendar-picker-indicator {
+    display: none;
+    -webkit-appearance: none;
+  }
 }
 
 @keyframes activity-moved-flash {
