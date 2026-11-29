@@ -1,6 +1,13 @@
-import React, { createContext, useContext, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, unwrap, setAuthToken, getAuthToken, type Athlete } from "../api/client";
+import {
+  api,
+  unwrap,
+  setAuthToken,
+  getAuthToken,
+  registerUnauthorizedHandler,
+  type Athlete,
+} from "../api/client";
 
 interface AuthContextType {
   token: string | null;
@@ -18,13 +25,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const queryClient = useQueryClient();
   const [token, setTokenState] = useState<string | null>(getAuthToken());
 
+  const logout = useCallback(() => {
+    setAuthToken(null);
+    setTokenState(null);
+    queryClient.clear();
+  }, [queryClient]);
+
+  useEffect(() => {
+    registerUnauthorizedHandler(logout);
+    return () => registerUnauthorizedHandler(null);
+  }, [logout]);
+
   const { data: athlete = null, isLoading, refetch } = useQuery<Athlete | null>({
     queryKey: ["user-profile"],
     queryFn: async () => {
       const { data, error } = await api.GET("/myactivities/user");
       if (error || !data) {
-        setAuthToken(null);
-        setTokenState(null);
+        logout();
         return null;
       }
       return data;
@@ -54,12 +71,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       () => api.POST("/myactivities/auth/register", { body: { email, password, name } }),
       "Registration failed"
     );
-
-  const logout = () => {
-    setAuthToken(null);
-    setTokenState(null);
-    queryClient.clear();
-  };
 
   const refreshProfile = async () => {
     if (token) {

@@ -254,7 +254,11 @@ async def test_get_activities_missing_end_date():
 @pytest.mark.asyncio
 async def test_create_and_get_activity_crud():
     """Test creating and retrieving an activity via unified endpoints."""
+    from app.services.auth_service import get_current_athlete
+
     async with mock_app() as client:
+        client_athlete = mock_obj(id=athlete_id)
+        app.dependency_overrides[get_current_athlete] = lambda: client_athlete
         act_id = uuid.uuid4()
         with patch("app.services.activities_service.create_activity") as mock_create, \
              patch("app.services.activities_service.get_activity_by_id") as mock_get:

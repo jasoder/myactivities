@@ -1,20 +1,68 @@
-from datetime import datetime, timedelta, timezone
-from typing import Optional, Any
+import base64
+import hashlib
 import os
+from datetime import datetime, timedelta, timezone
+from typing import Any, Optional
+
 import jwt
 from argon2 import PasswordHasher
-from argon2.exceptions import VerifyMismatchError, VerificationError, InvalidHashError
+from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
+from cryptography.fernet import Fernet, InvalidToken
 
-# Argon2id hasher instance (OWASP recommended parameters)
 _ph = PasswordHasher()
-
-# Pre-computed dummy hash to mitigate timing attacks on nonexistent user lookups
 _DUMMY_HASH = _ph.hash("dummy_constant_time_password_salt_mitigation")
 
-JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY", "dev-insecure-secret-key-change-in-production-1234567890")
+_DEV_JWT_FALLBACK = "dev-insecure-secret-key-change-in-production-1234567890"
+_IS_PRODUCTION = os.getenv("ENV", "").lower() == "production" or bool(os.getenv("VERCEL"))
+
+JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY", "" if _IS_PRODUCTION else _DEV_JWT_FALLBACK)
+if _IS_PRODUCTION and (not JWT_SECRET_KEY or len(JWT_SECRET_KEY) < 32 or JWT_SECRET_KEY == _DEV_JWT_FALLBACK):
+    raise RuntimeError("JWT_SECRET_KEY must be configured with at least 32 characters in production.")
+
+_ALLOWED_ALGORITHMS = {"HS256", "HS384", "HS512"}
 JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
-ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "720"))  # 12h default
+if JWT_ALGORITHM not in _ALLOWED_ALGORITHMS:
+    raise ValueError(f"Unsupported JWT_ALGORITHM: {JWT_ALGORITHM}")
+
+ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "720"))
 ACCESS_TOKEN_EXPIRE_SECONDS = ACCESS_TOKEN_EXPIRE_MINUTES * 60
+
+_ENC_PREFIX = "enc::"
+
+
+def _get_fernet() -> Fernet:
+    raw_key = os.getenv("TOKEN_ENCRYPTION_KEY", "").strip()
+    if raw_key:
+        try:
+            return Fernet(raw_key.encode("utf-8"))
+        except Exception:
+            derived = hashlib.sha256(raw_key.encode("utf-8")).digest()
+            return Fernet(base64.urlsafe_b64encode(derived))
+    derived = hashlib.sha256(f"myactivities-token-enc-v1:{JWT_SECRET_KEY}".encode("utf-8")).digest()
+    return Fernet(base64.urlsafe_b64encode(derived))
+
+
+def encrypt_secret(value: Optional[str]) -> Optional[str]:
+    """Encrypt sensitive OAuth tokens at rest using Fernet (AES-128-CBC + HMAC-SHA256)."""
+    if not value:
+        return value
+    if value.startswith(_ENC_PREFIX):
+        return value
+    token = _get_fernet().encrypt(value.encode("utf-8")).decode("utf-8")
+    return f"{_ENC_PREFIX}{token}"
+
+
+def decrypt_secret(value: Optional[str]) -> Optional[str]:
+    """Decrypt encrypted OAuth tokens (falling back gracefully for legacy plaintext values)."""
+    if not value:
+        return value
+    if not value.startswith(_ENC_PREFIX):
+        return value
+    raw = value[len(_ENC_PREFIX):].encode("utf-8")
+    try:
+        return _get_fernet().decrypt(raw).decode("utf-8")
+    except InvalidToken:
+        return None
 
 
 def hash_password(password: str) -> str:
@@ -31,10 +79,7 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
 
 
 def dummy_verify_password(plain_password: str) -> bool:
-    """
-    Perform a dummy Argon2id verification when a user is not found
-    to ensure constant response times and prevent user enumeration timing attacks.
-    """
+    """Constant-time password check mitigation for nonexistent user logins."""
     try:
         _ph.verify(_DUMMY_HASH, plain_password)
     except Exception:
@@ -46,17 +91,45 @@ def create_access_token(data: dict[str, Any], expires_delta: Optional[timedelta]
     """Create a signed JWT access token."""
     to_encode = data.copy()
     now = datetime.now(timezone.utc)
-    if expires_delta:
-        expire = now + expires_delta
-    else:
-        expire = now + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    expire = now + (expires_delta or timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES))
     to_encode.update({"exp": expire, "iat": now})
     return jwt.encode(to_encode, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
 
 
 def decode_access_token(token: str) -> Optional[dict[str, Any]]:
-    """Decode and validate a JWT access token. Returns payload or None."""
+    """Decode and validate a JWT access token requiring exp, sub, and iat claims."""
     try:
-        return jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
+        return jwt.decode(
+            token,
+            JWT_SECRET_KEY,
+            algorithms=[JWT_ALGORITHM],
+            options={"require": ["exp", "sub", "iat"]},
+        )
     except jwt.PyJWTError:
         return None
+
+
+def create_oauth_state_token(athlete_id: str, nonce: str) -> str:
+    """Create a short-lived signed OAuth state token bound to athlete_id and client nonce."""
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": str(athlete_id),
+        "nonce": nonce,
+        "purpose": "strava_oauth_state",
+        "iat": now,
+        "exp": now + timedelta(minutes=10),
+    }
+    return jwt.encode(payload, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
+
+
+def verify_oauth_state_token(state_token: str, athlete_id: str) -> Optional[str]:
+    """Verify signed OAuth state token matches the authenticated athlete; returns nonce if valid."""
+    payload = decode_access_token(state_token)
+    if not payload:
+        return None
+    if payload.get("purpose") != "strava_oauth_state":
+        return None
+    if payload.get("sub") != str(athlete_id):
+        return None
+    nonce = payload.get("nonce")
+    return str(nonce) if nonce else None
