@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { api } from "../../api/client";
 import { DAY_NAMES, FULL_DAY_NAMES } from "../../utils/date";
+import { SportSelector } from "../../utils/sports";
 import { ModalDrawer } from "../layout/ModalDrawer";
 
 interface SettingsDrawerProps {
@@ -28,7 +29,6 @@ interface SettingsDrawerProps {
   onClose: () => void;
 }
 
-const AVAILABLE_SPORTS = ["Run", "Ride", "Swim", "WeightTraining", "Walk", "Rowing"];
 const WEEKDAYS = FULL_DAY_NAMES.map((key, idx) => ({ key, label: DAY_NAMES[idx] }));
 
 interface SettingsFormState {
@@ -304,25 +304,10 @@ const SettingsForm: React.FC<{
               <label className="block text-xs font-medium text-[#6272a4] mb-1.5">
                 Active Sports
               </label>
-              <div className="flex flex-wrap gap-1.5">
-                {AVAILABLE_SPORTS.map((sport) => {
-                  const isSelected = form.selectedSports.includes(sport);
-                  return (
-                    <button
-                      key={sport}
-                      type="button"
-                      onClick={() => toggleItem("selectedSports", sport)}
-                      className={`px-2.5 py-1 text-xs rounded-md border transition-all ${
-                        isSelected
-                          ? "bg-[#bd93f9]/20 border-[#bd93f9]/60 text-[#bd93f9] font-medium"
-                          : "bg-[#1e1f29] border-[#44475a] text-[#6272a4] hover:text-[#f8f8f2]"
-                      }`}
-                    >
-                      {sport}
-                    </button>
-                  );
-                })}
-              </div>
+              <SportSelector
+                selectedSports={form.selectedSports}
+                onChange={(next) => setField("selectedSports", next)}
+              />
             </div>
 
             <div>
@@ -504,27 +489,35 @@ const SettingsForm: React.FC<{
         )}
 
         <div className="pt-3 border-t border-[#44475a]/60 flex items-center justify-between gap-3">
-          <button
-            type="submit"
-            disabled={updateProfileMutation.isPending || updatePreferencesMutation.isPending}
-            className={`px-4 py-2 rounded-md text-xs font-medium flex items-center gap-1.5 transition-all ${
-              isSaved
-                ? "bg-[#50fa7b] text-[#282a36]"
-                : "bg-[#bd93f9] hover:bg-[#caa5fb] text-[#282a36]"
-            }`}
-          >
-            {isSaved ? (
-              <>
-                <Check className="w-3.5 h-3.5" />
-                <span>Saved</span>
-              </>
-            ) : (
-              <>
-                <Save className="w-3.5 h-3.5" />
-                <span>Save Changes</span>
-              </>
+          <div className="flex items-center gap-3">
+            <button
+              type="submit"
+              disabled={updateProfileMutation.isPending || updatePreferencesMutation.isPending}
+              className={`px-4 py-2 rounded-md text-xs font-medium flex items-center gap-1.5 transition-all ${
+                isSaved
+                  ? "bg-[#50fa7b] text-[#282a36]"
+                  : "bg-[#bd93f9] hover:bg-[#caa5fb] text-[#282a36]"
+              }`}
+            >
+              {isSaved ? (
+                <>
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Saved</span>
+                </>
+              ) : (
+                <>
+                  <Save className="w-3.5 h-3.5" />
+                  <span>Save Changes</span>
+                </>
+              )}
+            </button>
+            {isSaved && (
+              <span className="text-xs font-medium text-[#50fa7b] flex items-center gap-1">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Settings saved</span>
+              </span>
             )}
-          </button>
+          </div>
 
           <button
             type="button"

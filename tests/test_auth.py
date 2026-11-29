@@ -212,3 +212,16 @@ async def test_service_authenticate_nonexistent_user_calls_dummy():
         assert exc_info.value.status_code == 401
         assert mock_dummy.called
 
+
+@pytest.mark.asyncio
+async def test_register_request_preferred_sports_sanitized():
+    from app.schemas.auth import RegisterRequest
+
+    req = RegisterRequest(
+        email="padel@example.com",
+        password="StrongPass!987",
+        name="Padel Player",
+        preferred_sports=[" Run ", "Padel", "Run", ""],
+    )
+    assert req.preferred_sports == ["Run", "Padel"]
+
