@@ -102,18 +102,122 @@ async def calculate_athlete_training_load(
             week_idx = min(days_ago // 7, 3)
             weekly_buckets[week_idx] += dur
 
-    # Compute 42-day CTL and 7-day ATL EWMA up to today
+    # Compute 42-day CTL and 7-day ATL EWMA up to today + 28d PMC series
     ctl = 0.0
     atl = 0.0
     ewma_days = max(days_back, 90)
     today_date = now.date()
+    pmc_series: list[Dict[str, Any]] = []
     for offset in range(ewma_days - 1, -1, -1):
         d = today_date - timedelta(days=offset)
         tss = daily_tss.get(d, 0.0)
         ctl += (tss - ctl) / 42.0
         atl += (tss - atl) / 7.0
+        if offset < 28:
+            pmc_series.append({
+                "date": d.isoformat(),
+                "ctl": round(ctl, 1),
+                "atl": round(atl, 1),
+                "tsb": round(ctl - atl, 1),
+            })
     tsb = ctl - atl
     form_status = "Fresh" if tsb > 5 else "Fatigued" if tsb < -10 else "Optimal"
+
+    # Build 8-week Monday-aligned progress series + sport breakdown + milestones
+    current_monday = today_date - timedelta(days=today_date.weekday())
+    week_starts = [current_monday - timedelta(weeks=w) for w in range(7, -1, -1)]
+    week_map: Dict[Any, Dict[str, Any]] = {}
+    for ws in week_starts:
+        we = ws + timedelta(days=6)
+        start_lbl = ws.strftime("%b %d").replace(" 0", " ")
+        end_lbl = (
+            f"{we.day}"
+            if ws.month == we.month
+            else we.strftime("%b %d").replace(" 0", " ")
+        )
+        week_map[ws] = {
+            "week_start": ws.isoformat(),
+            "label": start_lbl,
+            "week_number": ws.isocalendar().week,
+            "range_label": f"{start_lbl}–{end_lbl}",
+            "hours": 0.0,
+            "distance_km": 0.0,
+            "sessions": 0,
+            "_mins": 0,
+            "_dist_m": 0.0,
+        }
+    sport_agg: Dict[str, Dict[str, Any]] = {}
+    longest_session_min = 0
+    longest_distance_m = 0.0
+
+    for act in activities:
+        metrics = act.metrics
+        dur = (metrics.duration_min if metrics and metrics.duration_min else act.duration_min) or 0
+        dist = (metrics.distance_m if metrics and metrics.distance_m else act.distance_m) or 0.0
+        if dur > longest_session_min:
+            longest_session_min = dur
+        if dist > longest_distance_m:
+            longest_distance_m = dist
+
+        if act.actual_date:
+            act_d = act.actual_date.date()
+            act_monday = act_d - timedelta(days=act_d.weekday())
+            if act_monday in week_map:
+                week_map[act_monday]["_mins"] += dur
+                week_map[act_monday]["_dist_m"] += dist
+                week_map[act_monday]["sessions"] += 1
+
+        if not act.actual_date or act.actual_date >= load_start:
+            norm_sport = _normalize_sport_name(act.sport_type)
+            if norm_sport.lower() not in {"other", "rest"}:
+                entry = sport_agg.setdefault(
+                    norm_sport, {"sport": norm_sport, "_mins": 0, "_dist_m": 0.0, "sessions": 0}
+                )
+                entry["_mins"] += dur
+                entry["_dist_m"] += dist
+                entry["sessions"] += 1
+
+    weekly_series = [
+        {
+            "week_start": w["week_start"],
+            "label": w["label"],
+            "week_number": w["week_number"],
+            "range_label": w["range_label"],
+            "hours": round(w["_mins"] / 60.0, 2),
+            "distance_km": round(w["_dist_m"] / 1000.0, 1),
+            "sessions": w["sessions"],
+        }
+        for w in week_map.values()
+    ]
+    sport_breakdown = sorted(
+        [
+            {
+                "sport": v["sport"],
+                "hours": round(v["_mins"] / 60.0, 1),
+                "distance_km": round(v["_dist_m"] / 1000.0, 1),
+                "sessions": v["sessions"],
+            }
+            for v in sport_agg.values()
+        ],
+        key=lambda x: (x["hours"], x["sessions"]),
+        reverse=True,
+    )
+
+    active_weeks_streak = 0
+    for w in reversed(weekly_series):
+        if w["sessions"] > 0:
+            active_weeks_streak += 1
+        elif w["week_start"] == current_monday.isoformat():
+            # Current week still in progress; allow streak from previous week
+            continue
+        else:
+            break
+
+    milestones = {
+        "longest_session_min": longest_session_min,
+        "longest_distance_km": round(longest_distance_m / 1000.0, 1),
+        "active_weeks_streak": active_weeks_streak,
+    }
 
     # Inspect latest 20 completed activities (within query_start window) to infer active sports
     sorted_recent = sorted(
@@ -147,4 +251,8 @@ async def calculate_athlete_training_load(
         "atl": round(atl, 1),
         "tsb": round(tsb, 1),
         "form_status": form_status,
+        "weekly_series": weekly_series,
+        "pmc_series": pmc_series,
+        "sport_breakdown": sport_breakdown,
+        "milestones": milestones,
     }

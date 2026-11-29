@@ -1181,6 +1181,12 @@ async def test_training_load_computes_ctl_atl_tsb():
     assert summary["atl"] > 0
     assert isinstance(summary["tsb"], float)
     assert summary["form_status"] in {"Fresh", "Optimal", "Fatigued"}
+    assert len(summary["weekly_series"]) == 8
+    assert len(summary["pmc_series"]) == 28
+    assert summary["sport_breakdown"][0]["sport"] == "Run"
+    assert summary["milestones"]["longest_session_min"] == 60
+    assert summary["milestones"]["longest_distance_km"] == 10.0
+    assert summary["milestones"]["active_weeks_streak"] >= 1
 
 
 
