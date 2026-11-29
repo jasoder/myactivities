@@ -20,7 +20,7 @@ docker compose up --build -d
 
 ## Deploy on Vercel
 
-`vercel.json` deploys `frontend/` (Vite) and `Dockerfile` (FastAPI) together under one domain (`/api/v1/*` -> backend, `/*` -> frontend). Attach a managed PostgreSQL database (e.g. Neon or Supabase) and set `DATABASE_URL` and `JWT_SECRET_KEY` in Vercel project environment variables.
+`vercel.json` deploys `frontend/` (Vite) and `Dockerfile` (FastAPI) together under one domain (`/api/v1/*` -> backend, `/*` -> frontend). Attach a managed PostgreSQL database (e.g. Neon or Supabase) and set `DATABASE_URL` and `JWT_SECRET_KEY` in Vercel project environment variables. For shared rate limiting across containers, attach an Upstash Redis database (`UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`) and configure a Vercel Firewall Rate Limit rule on `POST /api/v1/myactivities/ai/generate-plan`.
 
 ## Local Development
 
@@ -53,12 +53,12 @@ npm run build    # Type-check and production build
 ├── frontend/src/        # React SPA (api, components, context, hooks, utils)
 ├── src/app/
 │   ├── api/routers/     # auth, user, activities, strava, ai
-│   ├── ai/              # LLM client, adaptive planner, CTL/ATL/TSB load analysis
+│   ├── ai/              # LLM transport (client), deterministic fallback planner, adaptive planner, CTL/ATL/TSB load
 │   ├── core/            # Security (JWT, Argon2id)
 │   ├── db/              # Async SQLAlchemy session & init
 │   ├── integrations/    # Strava API client
 │   ├── models/          # Athlete, Activity, ActivityMetric, WeekPlan, TrainingPreference
-│   ├── schemas/         # Pydantic v2 schemas
+│   ├── schemas/         # Typed Pydantic v2 OpenAPI schemas (auth, user, activities, ai)
 │   └── services/        # Business logic & Strava sync
 └── tests/               # Pytest suite
 ```
@@ -86,6 +86,72 @@ npm run build    # Type-check and production build
 | `AI_MODEL` | - | AI model name |
 | `AI_BACKUP_MODEL` | - | Optional fast fallback model before built-in planner |
 | `ALLOWED_ORIGINS` | `http://localhost:5173,...` | Comma-separated CORS origins |
+| `UPSTASH_REDIS_REST_URL` | - | Optional Upstash Redis REST URL for shared rate limiting |
+| `UPSTASH_REDIS_REST_TOKEN` | - | Optional Upstash Redis REST token |
+
+## Architecture
+
+### System Overview
+
+```text
++-----------------------------------+
+|  React 19 SPA (Vite + TanStack)   |
++-----------------+-----------------+
+                  | HTTPS (/api/v1/myactivities/*)
+                  v
++-----------------------------------+
+|  FastAPI App                      |
+|  - CORS, Security Headers,        |
+|    Sliding-Window Rate Limiter    |
++-----------------+-----------------+
+                  |
+      +-----------+-----------+-----------+-----------+
+      |                       |           |           |
+      v                       v           v           v
++-----------+           +----------+ +--------+ +---------------+
+| Auth/User |           |Activity/ | | Strava | | AI Planner &  |
+| JWT+Argon |           |Athlete   | | Sync   | | Load (CTL/ATL)|
+| +Fernet   |           |Services  | |Service | | + Fallback    |
++-----+-----+           +----+-----+ +---+----+ +-------+-------+
+      |                      |           |              |
+      +----------------------+-----+-----+              |
+                             |     |                    |
+                             v     v                    v
+                    +---------------+          +-----------------+
+                    | PostgreSQL 14 |          | External APIs   |
+                    | - athletes    |          | - Strava API v3 |
+                    | - activities  |          | - OpenAI /      |
+                    | - metrics     |          |   Anthropic LLM |
+                    | - week_plans  |          +-----------------+
+                    | - preferences |
+                    +---------------+
+```
+
+### Data Model
+
+```text
+ATHLETE 1-----0..1 TRAINING_PREFERENCE
+   |
+   +--- 1-----0..* WEEK_PLAN 1-----0..* ACTIVITY 1-----0..1 ACTIVITY_METRIC
+   |                                       ^
+   +--- 1-----0..* ------------------------+
+```
+
+### AI Coach & Strava Sync Flow
+
+```text
+Strava Sync:
+  Browser ---> POST /strava/sync ---> StravaClient (Fernet-decrypted token)
+          <--- 200 (synced count) <--- Upsert completed activities in Postgres
+
+AI Coach Plan:
+  Browser ---> POST /ai/generate-plan ---> Load (90d CTL/ATL + recent 20 sports)
+                                            |
+                                            v
+                                      LLM (or built-in fallback)
+          <--- Draft Plan / Q&A     <-------+
+  Browser ---> POST /ai/confirm-plan ---> Save WeekPlan + planned Activities
+```
 
 ## License
 

@@ -78,3 +78,5 @@ export type ActivityCreate = Schema<"ActivityCreate">;
 export type ActivityUpdate = Schema<"ActivityUpdate">;
 export type TrainingPreferenceUpdate = Schema<"TrainingPreferenceUpdate">;
 export type ConfirmPlanRequest = Schema<"ConfirmPlanRequest">;
+export type TrainingLoadResponse = Schema<"TrainingLoadResponse">;
+export type WeeklyRecapResponse = Schema<"WeeklyRecapResponse">;

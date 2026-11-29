@@ -11,7 +11,7 @@
 - **WeekPlan** (`src/app/models/activities.py`): Groups AI-generated planned workouts created together.
 - **TrainingPreference** (`src/app/models/activities.py`): Per-athlete weekly volume, max training days, rest days, and split notes.
 - **Strava Sync** (`src/app/services/strava_sync_service.py`): Matches Strava workouts to `planned` activities by sport and date (±1 day), or inserts unplanned `completed` activities.
-- **AI Coach** (`src/app/ai/planner_service.py`, `src/app/ai/client.py`): Analyzes CTL/ATL/TSB load and existing planned workouts to generate, add, swap, or remove workouts without unintended duplicates.
+- **AI Coach** (`src/app/ai/planner_service.py`, `src/app/ai/client.py`, `src/app/ai/fallback_planner.py`): Analyzes CTL/ATL/TSB load and existing planned workouts via modular planner helpers to generate, add, swap, or remove workouts without unintended duplicates, with typed OpenAPI schemas (`src/app/schemas/ai.py`).
 
 ## Key Decisions
 

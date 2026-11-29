@@ -1,10 +1,13 @@
 import ipaddress
 import logging
+import math
 import os
 import time
+import uuid
 from collections import defaultdict, deque
 from typing import Deque, Dict
 from urllib.parse import urlparse
+import httpx
 from fastapi import HTTPException, Request, status
 
 audit_logger = logging.getLogger("myactivities.audit")
@@ -48,8 +51,75 @@ class SlidingWindowRateLimiter:
 
 rate_limiter = SlidingWindowRateLimiter()
 
+_SLIDING_WINDOW_LUA = """
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[2])
+local count = redis.call('ZCARD', KEYS[1])
+if count >= tonumber(ARGV[3]) then
+  local oldest = redis.call('ZRANGE', KEYS[1], 0, 0, 'WITHSCORES')
+  return {0, tonumber(oldest[2] or ARGV[1])}
+end
+redis.call('ZADD', KEYS[1], ARGV[1], ARGV[5])
+redis.call('PEXPIRE', KEYS[1], ARGV[4])
+return {1, count + 1}
+""".strip()
+
+
+class UpstashSlidingWindowRateLimiter:
+    """Distributed per-IP sliding-window rate limiter backed by Upstash Redis REST."""
+
+    async def check(
+        self,
+        rest_url: str,
+        rest_token: str,
+        key: str,
+        max_requests: int,
+        window_seconds: int,
+    ) -> None:
+        now_ms = int(time.time() * 1000)
+        window_ms = window_seconds * 1000
+        cutoff_ms = now_ms - window_ms
+        member = f"{now_ms}:{uuid.uuid4().hex[:8]}"
+        payload = [
+            "EVAL",
+            _SLIDING_WINDOW_LUA,
+            "1",
+            f"rl:{key}",
+            str(now_ms),
+            str(cutoff_ms),
+            str(max_requests),
+            str(window_ms),
+            member,
+        ]
+        async with httpx.AsyncClient(timeout=1.5) as client:
+            resp = await client.post(
+                rest_url.rstrip("/"),
+                headers={"Authorization": f"Bearer {rest_token}"},
+                json=payload,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+
+        if "error" in data or not isinstance(data.get("result"), list) or not data["result"]:
+            raise RuntimeError(f"Unexpected Upstash rate-limit response: {data!r}")
+
+        allowed = int(data["result"][0])
+        if allowed == 0:
+            oldest_ms = int(data["result"][1]) if len(data["result"]) > 1 else now_ms
+            retry_after = max(1, math.ceil((oldest_ms + window_ms - now_ms) / 1000))
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many requests. Please slow down and try again.",
+                headers={"Retry-After": str(retry_after)},
+            )
+
+
+upstash_rate_limiter = UpstashSlidingWindowRateLimiter()
+
 
 def get_client_ip(request: Request) -> str:
+    real_ip = request.headers.get("x-real-ip")
+    if real_ip:
+        return real_ip.strip()
     forwarded = request.headers.get("x-forwarded-for")
     if forwarded:
         return forwarded.split(",")[0].strip()
@@ -57,12 +127,23 @@ def get_client_ip(request: Request) -> str:
 
 
 def rate_limit(max_requests: int, window_seconds: int, scope: str):
-    """FastAPI dependency enforcing per-IP sliding-window rate limits."""
+    """FastAPI dependency enforcing per-IP sliding-window rate limits (Upstash REST or in-memory)."""
     async def _dependency(request: Request) -> None:
         if os.getenv("DISABLE_RATE_LIMIT") == "1":
             return
         ip = get_client_ip(request)
-        rate_limiter.check(f"{scope}:{ip}", max_requests, window_seconds)
+        key = f"{scope}:{ip}"
+        upstash_url = os.getenv("UPSTASH_REDIS_REST_URL", "").strip()
+        upstash_token = os.getenv("UPSTASH_REDIS_REST_TOKEN", "").strip()
+        if upstash_url and upstash_token:
+            try:
+                await upstash_rate_limiter.check(upstash_url, upstash_token, key, max_requests, window_seconds)
+                return
+            except HTTPException:
+                raise
+            except Exception as exc:
+                audit_logger.warning("upstash_rate_limit_fallback scope=%s error=%s", scope, exc)
+        rate_limiter.check(key, max_requests, window_seconds)
 
     return _dependency
 

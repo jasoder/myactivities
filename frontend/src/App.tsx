@@ -50,7 +50,7 @@ const Dashboard: React.FC = () => {
 
     api
       .POST("/myactivities/strava/oauth/callback", {
-        params: { query: { code, state: returnedState } as any },
+        params: { query: { code, state: returnedState } },
       })
       .then(async ({ error }) => {
         if (error) {

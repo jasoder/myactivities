@@ -23,6 +23,3 @@ dist-ssr
 *.sln
 *.sw?
 
-# Generated API schema types
-src/api/schema.d.ts
-

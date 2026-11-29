@@ -148,6 +148,193 @@ def _find_plan_defects(
     return defects
 
 
+_EXPLICIT_SPORT_TERMS: Dict[str, tuple[str, ...]] = {
+    "WeightTraining": ("gym", "strength", "weight", "weights", "lift", "lifting", "push", "pull", "legs", "hypertrophy"),
+    "Run": ("run", "running", "jog"),
+    "Ride": ("ride", "bike", "cycling", "spin"),
+    "Swim": ("swim", "swimming"),
+    "Tennis": ("tennis",),
+    "Padel": ("padel",),
+    "Badminton": ("badminton",),
+}
+
+_SPORT_ALIASES: Dict[str, str] = {
+    "gym": "WeightTraining",
+    "strength": "WeightTraining",
+    "strength training": "WeightTraining",
+    "strengthtraining": "WeightTraining",
+    "weight training": "WeightTraining",
+    "weighttraining": "WeightTraining",
+    "weights": "WeightTraining",
+    "weightlifting": "WeightTraining",
+    "run": "Run",
+    "running": "Run",
+    "jog": "Run",
+    "ride": "Ride",
+    "bike": "Ride",
+    "biking": "Ride",
+    "cycling": "Ride",
+    "swim": "Swim",
+    "swimming": "Swim",
+}
+
+
+def _clean_line(text: Optional[str], max_len: int = 1000) -> str:
+    return re.sub(r"[\r\n\x00-\x1f]+", " ", (text or "")).strip()[:max_len]
+
+
+def _resolve_sports_context(
+    prompt_lower: str,
+    draft_plan: Optional[Dict[str, Any]],
+    recent_sports: List[str],
+    preferred_sports: List[str],
+) -> tuple[List[str], List[str], str]:
+    explicitly_requested_sports = [
+        sport for sport, terms in _EXPLICIT_SPORT_TERMS.items() if any(t in prompt_lower for t in terms)
+    ]
+    draft_sports: List[str] = []
+    if draft_plan and isinstance(draft_plan, dict):
+        draft_sports = list(dict.fromkeys(
+            w.get("sport_type")
+            for w in draft_plan.get("workouts", [])
+            if w.get("sport_type") and w.get("sport_type") != "Other"
+        ))
+
+    effective_sports = (
+        explicitly_requested_sports
+        or draft_sports
+        or recent_sports
+        or preferred_sports
+    )
+
+    if explicitly_requested_sports:
+        sports_rule = (
+            f"1. SPORTS (PROMPT OVERRIDE): Schedule ONLY requested sports {effective_sports} "
+            f"(WeightTraining for gym/PPL/strength, Run, Ride, Swim, or racket/custom sports). Do NOT reject them for default Preferred Sports {preferred_sports} or add unrequested sports.\n"
+        )
+    elif draft_sports:
+        sports_rule = (
+            f"1. SPORTS (DRAFT PRESERVATION): Keep the sports from the current Draft Plan Preview {draft_sports} "
+            "(unless the user asks to change a specific day's sport).\n"
+        )
+    elif recent_sports:
+        sports_rule = (
+            f"1. SPORTS (RECENT ACTIVITY): Schedule ONLY the athlete's recently practiced sports {recent_sports} "
+            "(from their latest 20 activities in the last 90 days). Do NOT schedule inactive sports they have not done lately.\n"
+        )
+    else:
+        sports_rule = f"1. SPORTS: Schedule ONLY athlete Preferred Sports {preferred_sports}.\n"
+
+    return explicitly_requested_sports, effective_sports, sports_rule
+
+
+def _build_system_prompt(sports_rule: str, rest_days: List[str], max_days: int, weekly_hours: float) -> str:
+    return (
+        "You are an elite endurance & hybrid strength coach. Return ONLY raw valid JSON.\n\n"
+        "PRIORITY: (1) Athlete Request/Prompt & Draft edits override defaults; (2) Never duplicate Existing Planned Workouts; (3) Honor volume, rest days, and physiological metrics.\n"
+        + sports_rule
+        + f"2. REST DAYS: {rest_days or 'None'}. Use sport_type='Other', duration_min=0, distance_m=null unless prompt requests training on that day.\n"
+        f"3. VOLUME & POLARIZATION: Max {max_days} active sessions per 7d; ~{int(weekly_hours * 60)} min per 7d (±10%). "
+        "Apply 80/20 endurance polarization (~80% Zone 1-2 aerobic/easy @ RPE 4-6 / intensity 58-70, ~20% quality threshold/VO2max @ RPE 7-9 / intensity 80-92).\n"
+        "4. WORKOUT SPECIFICITY (NO GENERIC FILLER):\n"
+        "   - Endurance (Run/Ride/Swim): Set realistic distance_m when applicable. In 'warmup', 'main', 'cooldown', prescribe exact intervals, pace/HR/power/RPE targets (e.g. '8x400m @ 5K pace w/ 90s jog', '25m @ LTHR RPE 7.5').\n"
+        "   - Strength (WeightTraining): Set distance_m=null. In 'main', list 3-4 specific exercises with sets x reps and RPE/RIR (e.g. 'Bench Press 3x6-8, Barbell Row 3x8-10, OHP 3x8-10 @ RPE 8').\n"
+        "   - Racket/Custom (Tennis/Padel/Badminton/etc.): Prescribe drill/match intensity, footwork warmup, and recovery focus.\n"
+        "5. INTERFERENCE & PROGRESSIVE LOAD: Alternate modalities across the week (never 3+ same-sport days in a row). Never place heavy Lower Body / Legs strength within 48h before Speed/Intervals or a Long Run; schedule weekend Long Runs when no conflict. "
+        "For multi-week plans, build weekly volume ~5-10% across build weeks (W1->W2->W3) and schedule a ~70% deload every 4th week when duration >= 21 days.\n"
+        "6. MODES & DYNAMIC EDITS: Multiple workouts/day are allowed if requested. "
+        "Q&A -> if user asks a coaching/readiness question without requesting workout changes, set mode='chat', workouts=[], remove_workout_ids=[], answer in 'reasoning'. "
+        "DRAFT EDIT -> if Draft Plan Preview is provided and user asks to tweak it, return the updated full draft plan preserving all unchanged days' sport_type, name, and duration_min. "
+        "ADD -> ONLY new workout(s), remove_workout_ids=[]. "
+        "REMOVE -> workouts=[], remove_workout_ids=[matching IDs]. "
+        "SWAP day -> ONLY new workout(s) for that day + replaced ID in remove_workout_ids. "
+        "FULL PLAN -> full schedule (day_offset 0..duration-1) + replaced IDs in remove_workout_ids. Never invent IDs.\n\n"
+        "JSON SCHEMA (keep strings concise; omit warmup/main/cooldown on rest days):\n"
+        '{"mode":"plan","reasoning":"1-2 sentences","remove_workout_ids":[],"workouts":[{'
+        '"day_offset":0,"name":"Track 400m Intervals","sport_type":"Run",'
+        '"duration_min":50,"distance_m":9000,"intensity":86,'
+        '"warmup":"12m easy jog + 4x80m strides","main":"8x400m @ 5K pace (RPE 8.5) w/ 90s jog",'
+        '"cooldown":"10m easy jog + stretch","note":"VO2max & running economy"}]}'
+    )
+
+
+def _normalize_workouts(
+    items: List[Dict[str, Any]],
+    start_date: datetime,
+    duration_days: int,
+    ai_mode: str,
+    effective_sports: List[str],
+    rest_days: List[str],
+) -> tuple[List[Dict[str, Any]], List[str]]:
+    normalized: List[Dict[str, Any]] = []
+    disallowed_sports: List[str] = []
+    allowed_sports = set(effective_sports)
+    targeted_flag = (ai_mode == "chat") or (0 < len(items) < min(duration_days, 4))
+
+    for item in items:
+        try:
+            raw_offset = int(item.get("day_offset", 0))
+        except (TypeError, ValueError):
+            raw_offset = 0
+        day_offset = max(0, min(duration_days - 1, raw_offset))
+        workout_date = start_date + timedelta(days=day_offset)
+
+        try:
+            raw_dur = item.get("target_duration_min")
+            if raw_dur is None:
+                raw_dur = item.get("duration_min", 0)
+            duration_val = max(0, min(600, int(raw_dur or 0)))
+        except (TypeError, ValueError):
+            duration_val = 0
+
+        dist_val = item.get("target_distance_m") or item.get("distance_m")
+        intensity_val = item.get("target_intensity") or item.get("intensity")
+        if isinstance(intensity_val, (int, float)):
+            intensity_val = max(0.0, min(100.0, float(intensity_val)))
+
+        raw_sport = item.get("sport_type") or (effective_sports[0] if effective_sports else "Run")
+        sport_val = _SPORT_ALIASES.get(str(raw_sport).strip().lower(), raw_sport)
+        name_val = str(item.get("name") or "Training Session")[:120]
+
+        day_name = workout_date.strftime("%A")
+        if day_name in rest_days and not targeted_flag:
+            sport_val = "Other"
+            name_val = "Rest & Recovery"
+            duration_val = 0
+            dist_val = None
+            intensity_val = 0
+            meta_val: Dict[str, Any] = {
+                "structure": {"rest": True},
+                "target_duration_min": 0,
+                "reasoning": f"Designated rest day ({day_name})",
+            }
+        else:
+            sanitized_item = item
+            if effective_sports and sport_val != "Other" and sport_val not in allowed_sports:
+                if str(sport_val) not in disallowed_sports:
+                    disallowed_sports.append(str(sport_val))
+                sport_val = effective_sports[day_offset % len(effective_sports)]
+                if any(k in name_val.lower() for k in ("ride", "bike", "cycl", "spin", "swim", "run", "jog", "gym", "lift")):
+                    name_val = f"{sport_val} Training"
+                sanitized_item = {
+                    "name": name_val,
+                    "note": f"Adjusted to {sport_val} per athlete sport preferences",
+                }
+            meta_val = _normalize_plan_metadata(sanitized_item, int(duration_val or 0), intensity_val, sport_val)
+
+        normalized.append({
+            "day_offset": day_offset,
+            "planned_date": workout_date.isoformat(),
+            "name": name_val,
+            "sport_type": sport_val,
+            "duration_min": duration_val,
+            "distance_m": dist_val,
+            "intensity": intensity_val,
+            "plan_metadata": meta_val,
+        })
+    return normalized, disallowed_sports
+
+
 async def generate_adaptive_plan(
     db: AsyncSession,
     athlete_id: uuid.UUID,
@@ -221,79 +408,11 @@ async def generate_adaptive_plan(
     )
 
     prompt_lower = (user_prompt or "").lower()
-    explicit_sport_terms = {
-        "WeightTraining": ("gym", "strength", "weight", "weights", "lift", "lifting", "push", "pull", "legs", "hypertrophy"),
-        "Run": ("run", "running", "jog"),
-        "Ride": ("ride", "bike", "cycling", "spin"),
-        "Swim": ("swim", "swimming"),
-        "Tennis": ("tennis",),
-        "Padel": ("padel",),
-        "Badminton": ("badminton",),
-    }
-    explicitly_requested_sports = [
-        sport for sport, terms in explicit_sport_terms.items()
-        if any(t in prompt_lower for t in terms)
-    ]
-    draft_sports = []
-    if draft_plan and isinstance(draft_plan, dict):
-        draft_sports = list(dict.fromkeys(
-            w.get("sport_type")
-            for w in draft_plan.get("workouts", [])
-            if w.get("sport_type") and w.get("sport_type") != "Other"
-        ))
-
     recent_sports = load_summary.get("recent_sports") or []
-    effective_sports = (
-        explicitly_requested_sports
-        if explicitly_requested_sports
-        else (draft_sports if draft_sports else (recent_sports if recent_sports else preferred_sports))
+    explicitly_requested_sports, effective_sports, sports_rule = _resolve_sports_context(
+        prompt_lower, draft_plan, recent_sports, preferred_sports
     )
-
-    if explicitly_requested_sports:
-        sports_rule = (
-            f"1. SPORTS (PROMPT OVERRIDE): Schedule ONLY requested sports {effective_sports} "
-            f"(WeightTraining for gym/PPL/strength, Run, Ride, Swim, or racket/custom sports). Do NOT reject them for default Preferred Sports {preferred_sports} or add unrequested sports.\n"
-        )
-    elif draft_sports:
-        sports_rule = (
-            f"1. SPORTS (DRAFT PRESERVATION): Keep the sports from the current Draft Plan Preview {draft_sports} "
-            "(unless the user asks to change a specific day's sport).\n"
-        )
-    elif recent_sports:
-        sports_rule = (
-            f"1. SPORTS (RECENT ACTIVITY): Schedule ONLY the athlete's recently practiced sports {recent_sports} "
-            "(from their latest 20 activities in the last 90 days). Do NOT schedule inactive sports they have not done lately.\n"
-        )
-    else:
-        sports_rule = f"1. SPORTS: Schedule ONLY athlete Preferred Sports {preferred_sports}.\n"
-
-    system_prompt = (
-        "You are an elite endurance & hybrid strength coach. Return ONLY raw valid JSON.\n\n"
-        "PRIORITY: (1) Athlete Request/Prompt & Draft edits override defaults; (2) Never duplicate Existing Planned Workouts; (3) Honor volume, rest days, and physiological metrics.\n"
-        + sports_rule
-        + f"2. REST DAYS: {rest_days or 'None'}. Use sport_type='Other', duration_min=0, distance_m=null unless prompt requests training on that day.\n"
-        f"3. VOLUME & POLARIZATION: Max {max_days} active sessions per 7d; ~{int(weekly_hours * 60)} min per 7d (±10%). "
-        "Apply 80/20 endurance polarization (~80% Zone 1-2 aerobic/easy @ RPE 4-6 / intensity 58-70, ~20% quality threshold/VO2max @ RPE 7-9 / intensity 80-92).\n"
-        "4. WORKOUT SPECIFICITY (NO GENERIC FILLER):\n"
-        "   - Endurance (Run/Ride/Swim): Set realistic distance_m when applicable. In 'warmup', 'main', 'cooldown', prescribe exact intervals, pace/HR/power/RPE targets (e.g. '8x400m @ 5K pace w/ 90s jog', '25m @ LTHR RPE 7.5').\n"
-        "   - Strength (WeightTraining): Set distance_m=null. In 'main', list 3-4 specific exercises with sets x reps and RPE/RIR (e.g. 'Bench Press 3x6-8, Barbell Row 3x8-10, OHP 3x8-10 @ RPE 8').\n"
-        "   - Racket/Custom (Tennis/Padel/Badminton/etc.): Prescribe drill/match intensity, footwork warmup, and recovery focus.\n"
-        "5. INTERFERENCE & PROGRESSIVE LOAD: Alternate modalities across the week (never 3+ same-sport days in a row). Never place heavy Lower Body / Legs strength within 48h before Speed/Intervals or a Long Run; schedule weekend Long Runs when no conflict. "
-        "For multi-week plans, build weekly volume ~5-10% across build weeks (W1->W2->W3) and schedule a ~70% deload every 4th week when duration >= 21 days.\n"
-        "6. MODES & DYNAMIC EDITS: Multiple workouts/day are allowed if requested. "
-        "Q&A -> if user asks a coaching/readiness question without requesting workout changes, set mode='chat', workouts=[], remove_workout_ids=[], answer in 'reasoning'. "
-        "DRAFT EDIT -> if Draft Plan Preview is provided and user asks to tweak it, return the updated full draft plan preserving all unchanged days' sport_type, name, and duration_min. "
-        "ADD -> ONLY new workout(s), remove_workout_ids=[]. "
-        "REMOVE -> workouts=[], remove_workout_ids=[matching IDs]. "
-        "SWAP day -> ONLY new workout(s) for that day + replaced ID in remove_workout_ids. "
-        "FULL PLAN -> full schedule (day_offset 0..duration-1) + replaced IDs in remove_workout_ids. Never invent IDs.\n\n"
-        "JSON SCHEMA (keep strings concise; omit warmup/main/cooldown on rest days):\n"
-        '{"mode":"plan","reasoning":"1-2 sentences","remove_workout_ids":[],"workouts":[{'
-        '"day_offset":0,"name":"Track 400m Intervals","sport_type":"Run",'
-        '"duration_min":50,"distance_m":9000,"intensity":86,'
-        '"warmup":"12m easy jog + 4x80m strides","main":"8x400m @ 5K pace (RPE 8.5) w/ 90s jog",'
-        '"cooldown":"10m easy jog + stretch","note":"VO2max & running economy"}]}'
-    )
+    system_prompt = _build_system_prompt(sports_rule, rest_days, max_days, weekly_hours)
 
     metrics_parts = [
         f"FTP={athlete.ftp}W" if athlete.ftp else None,
@@ -310,9 +429,6 @@ async def generate_adaptive_plan(
         f"total_28d_km={load_summary.get('total_distance_km', 0)}km, "
         f"sport_mins={load_summary.get('sport_distribution', {})}"
     )
-
-    def _clean_line(text: Optional[str], max_len: int = 1000) -> str:
-        return re.sub(r"[\r\n\x00-\x1f]+", " ", (text or "")).strip()[:max_len]
 
     safe_user_prompt = _clean_line(user_prompt, 1000)
     safe_split_notes = _clean_line(split_notes, 500)
@@ -423,95 +539,11 @@ async def generate_adaptive_plan(
         ai_output = await client.generate_json(system_prompt, user_prompt_text)
 
     ai_mode = str(ai_output.get("mode", "plan")).lower()
-
-    sport_aliases = {
-        "gym": "WeightTraining",
-        "strength": "WeightTraining",
-        "strength training": "WeightTraining",
-        "strengthtraining": "WeightTraining",
-        "weight training": "WeightTraining",
-        "weighttraining": "WeightTraining",
-        "weights": "WeightTraining",
-        "weightlifting": "WeightTraining",
-        "run": "Run",
-        "running": "Run",
-        "jog": "Run",
-        "ride": "Ride",
-        "bike": "Ride",
-        "biking": "Ride",
-        "cycling": "Ride",
-        "swim": "Swim",
-        "swimming": "Swim",
-    }
     raw_workouts = ai_output.get("workouts", [])
     is_targeted_edit = (ai_mode == "chat") or (0 < len(raw_workouts) < min(duration_days, 4))
-    allowed_sports = set(effective_sports)
-
-    def normalize_workouts(items: List[Dict[str, Any]]) -> tuple[List[Dict[str, Any]], List[str]]:
-        normalized: List[Dict[str, Any]] = []
-        disallowed_sports: List[str] = []
-        targeted_flag = (ai_mode == "chat") or (0 < len(items) < min(duration_days, 4))
-        for item in items:
-            try:
-                raw_offset = int(item.get("day_offset", 0))
-            except (TypeError, ValueError):
-                raw_offset = 0
-            day_offset = max(0, min(duration_days - 1, raw_offset))
-            workout_date = start_date + timedelta(days=day_offset)
-            try:
-                raw_dur = item.get("target_duration_min")
-                if raw_dur is None:
-                    raw_dur = item.get("duration_min", 0)
-                duration_val = max(0, min(600, int(raw_dur or 0)))
-            except (TypeError, ValueError):
-                duration_val = 0
-            dist_val = item.get("target_distance_m") or item.get("distance_m")
-            intensity_val = item.get("target_intensity") or item.get("intensity")
-            if isinstance(intensity_val, (int, float)):
-                intensity_val = max(0.0, min(100.0, float(intensity_val)))
-            raw_sport = item.get("sport_type") or (effective_sports[0] if effective_sports else "Run")
-            sport_val = sport_aliases.get(str(raw_sport).strip().lower(), raw_sport)
-            name_val = str(item.get("name") or "Training Session")[:120]
-
-            day_name = workout_date.strftime("%A")
-            if day_name in rest_days and not targeted_flag:
-                sport_val = "Other"
-                name_val = "Rest & Recovery"
-                duration_val = 0
-                dist_val = None
-                intensity_val = 0
-                meta_val = {
-                    "structure": {"rest": True},
-                    "target_duration_min": 0,
-                    "reasoning": f"Designated rest day ({day_name})",
-                }
-            else:
-                sanitized_item = item
-                if effective_sports and sport_val != "Other" and sport_val not in allowed_sports:
-                    if str(sport_val) not in disallowed_sports:
-                        disallowed_sports.append(str(sport_val))
-                    sport_val = effective_sports[day_offset % len(effective_sports)]
-                    if any(k in name_val.lower() for k in ("ride", "bike", "cycl", "spin", "swim", "run", "jog", "gym", "lift")):
-                        name_val = f"{sport_val} Training"
-                    sanitized_item = {
-                        "name": name_val,
-                        "note": f"Adjusted to {sport_val} per athlete sport preferences",
-                    }
-                meta_val = _normalize_plan_metadata(sanitized_item, int(duration_val or 0), intensity_val, sport_val)
-
-            normalized.append({
-                "day_offset": day_offset,
-                "planned_date": workout_date.isoformat(),
-                "name": name_val,
-                "sport_type": sport_val,
-                "duration_min": duration_val,
-                "distance_m": dist_val,
-                "intensity": intensity_val,
-                "plan_metadata": meta_val,
-            })
-        return normalized, disallowed_sports
-
-    workouts, disallowed_sports = normalize_workouts(raw_workouts)
+    workouts, disallowed_sports = _normalize_workouts(
+        raw_workouts, start_date, duration_days, ai_mode, effective_sports, rest_days
+    )
 
     raw_remove_ids = [str(rid) for rid in (ai_output.get("remove_workout_ids") or [])]
     valid_remove_ids: List[str] = []
@@ -542,7 +574,9 @@ async def generate_adaptive_plan(
             )
             repaired_output = await client.generate_json(system_prompt, repair_prompt, timeout=20.0)
             if repaired_output.get("workouts"):
-                workouts, _ = normalize_workouts(repaired_output["workouts"])
+                workouts, _ = _normalize_workouts(
+                    repaired_output["workouts"], start_date, duration_days, ai_mode, effective_sports, rest_days
+                )
                 if repaired_output.get("reasoning"):
                     ai_output["reasoning"] = repaired_output["reasoning"]
 
