@@ -71,8 +71,9 @@ async def sync_athlete_activities(
         )
         await db.commit()
 
-    # Determine sync window
-    after = athlete.last_synced_at if not force else datetime(2020, 1, 1, tzinfo=timezone.utc)
+    # Omit `after` on force sync so Strava returns the newest activities first (descending)
+    # rather than ascending chronologically from an arbitrary historical timestamp.
+    after = None if force else athlete.last_synced_at
 
     # Create Strava client and fetch activities
     strava_client = StravaClient(access_token)
@@ -181,11 +182,11 @@ async def _upsert_strava_activity(
         activity.source = ActivitySource.strava
         activity.last_sync = datetime.now(timezone.utc)
     else:
-        # Create new completed Activity
+        # Create new completed Activity (leave external_id=None; Strava upload filenames like
+        # "myActivityfile.fit" are not unique, whereas strava_activity_id is unique)
         activity = Activity(
             athlete_id=athlete_id,
             strava_activity_id=strava_id,
-            external_id=activity_data.get("external_id"),
             source=ActivitySource.strava,
             status=ActivityStatus.completed,
             name=activity_data.get("name"),
@@ -229,7 +230,9 @@ def _map_strava_sport_type(strava_type: str) -> str:
         'ride': 'ride',
         'swim': 'swim',
         'virtual_ride': 'ride',
+        'virtualride': 'ride',
         'virtual_run': 'run',
+        'virtualrun': 'run',
         'weight_training': 'strength',
         'yoga': 'yoga',
         'strength_training': 'strength',

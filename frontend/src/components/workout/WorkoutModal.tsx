@@ -14,18 +14,22 @@ export const WorkoutModal: React.FC<WorkoutModalProps> = ({ isOpen, onClose, def
   const createMutation = useCreateActivity();
   const [name, setName] = useState("");
   const [sportType, setSportType] = useState("Run");
+  const [customSport, setCustomSport] = useState("");
   const [plannedDate, setPlannedDate] = useState(() => formatISODate(defaultDate || new Date()));
   const [durationMin, setDurationMin] = useState(45);
   const [distanceKm, setDistanceKm] = useState<number | "">("");
   const [description, setDescription] = useState("");
   const [status, setStatus] = useState<"planned" | "completed">("planned");
 
+  const resolvedSport =
+    sportType === "Other" ? customSport.trim().slice(0, 40) || "Other" : sportType;
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     createMutation.mutate(
       {
-        name: name.trim() || `${sportType} Workout`,
-        sport_type: sportType,
+        name: name.trim() || `${resolvedSport} Workout`,
+        sport_type: resolvedSport,
         status: status as any,
         planned_date: `${plannedDate}T09:00:00Z`,
         actual_date: status === "completed" ? `${plannedDate}T09:00:00Z` : undefined,
@@ -38,6 +42,7 @@ export const WorkoutModal: React.FC<WorkoutModalProps> = ({ isOpen, onClose, def
         onSuccess: () => {
           onClose();
           setName("");
+          setCustomSport("");
           setDescription("");
         },
       }
@@ -79,8 +84,12 @@ export const WorkoutModal: React.FC<WorkoutModalProps> = ({ isOpen, onClose, def
               <option value="Ride">Ride</option>
               <option value="Swim">Swim</option>
               <option value="WeightTraining">Strength</option>
+              <option value="Tennis">Tennis</option>
+              <option value="Padel">Padel</option>
+              <option value="Badminton">Badminton</option>
               <option value="Walk">Walk</option>
-              <option value="Other">Other</option>
+              <option value="Rowing">Rowing</option>
+              <option value="Other">Other (custom)</option>
             </select>
           </div>
 
@@ -96,6 +105,22 @@ export const WorkoutModal: React.FC<WorkoutModalProps> = ({ isOpen, onClose, def
             </select>
           </div>
         </div>
+
+        {sportType === "Other" && (
+          <div>
+            <label className="block text-xs font-medium text-[#6272a4] mb-1">
+              Custom Activity Name
+            </label>
+            <input
+              type="text"
+              placeholder="e.g. Padel, Climbing, Boxing"
+              maxLength={40}
+              value={customSport}
+              onChange={(e) => setCustomSport(e.target.value)}
+              className="w-full px-3 py-2 rounded-md bg-[#1e1f29] border border-[#44475a] text-[#f8f8f2] text-xs focus:outline-none focus:border-[#bd93f9]"
+            />
+          </div>
+        )}
 
         <div className="grid grid-cols-3 gap-3">
           <div>

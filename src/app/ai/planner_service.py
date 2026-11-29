@@ -226,6 +226,9 @@ async def generate_adaptive_plan(
         "Run": ("run", "running", "jog"),
         "Ride": ("ride", "bike", "cycling", "spin"),
         "Swim": ("swim", "swimming"),
+        "Tennis": ("tennis",),
+        "Padel": ("padel",),
+        "Badminton": ("badminton",),
     }
     explicitly_requested_sports = [
         sport for sport, terms in explicit_sport_terms.items()
@@ -239,34 +242,45 @@ async def generate_adaptive_plan(
             if w.get("sport_type") and w.get("sport_type") != "Other"
         ))
 
+    recent_sports = load_summary.get("recent_sports") or []
     effective_sports = (
         explicitly_requested_sports
         if explicitly_requested_sports
-        else (draft_sports if draft_sports else preferred_sports)
+        else (draft_sports if draft_sports else (recent_sports if recent_sports else preferred_sports))
     )
 
     if explicitly_requested_sports:
         sports_rule = (
             f"1. SPORTS (PROMPT OVERRIDE): Schedule ONLY requested sports {effective_sports} "
-            f"(WeightTraining for gym/PPL/strength, Run, Ride, Swim). Do NOT reject them for default Preferred Sports {preferred_sports} or add unrequested sports.\n"
+            f"(WeightTraining for gym/PPL/strength, Run, Ride, Swim, or racket/custom sports). Do NOT reject them for default Preferred Sports {preferred_sports} or add unrequested sports.\n"
         )
     elif draft_sports:
         sports_rule = (
             f"1. SPORTS (DRAFT PRESERVATION): Keep the sports from the current Draft Plan Preview {draft_sports} "
             "(unless the user asks to change a specific day's sport).\n"
         )
+    elif recent_sports:
+        sports_rule = (
+            f"1. SPORTS (RECENT ACTIVITY): Schedule ONLY the athlete's recently practiced sports {recent_sports} "
+            "(from their latest 20 activities in the last 90 days). Do NOT schedule inactive sports they have not done lately.\n"
+        )
     else:
         sports_rule = f"1. SPORTS: Schedule ONLY athlete Preferred Sports {preferred_sports}.\n"
 
     system_prompt = (
-        "You are an expert endurance and strength coach. Return ONLY raw valid JSON.\n\n"
-        "PRIORITY: (1) Athlete Request/Prompt & Draft edits override defaults; (2) Never duplicate Existing Planned Workouts; (3) Honor volume/rest/metrics.\n"
+        "You are an elite endurance & hybrid strength coach. Return ONLY raw valid JSON.\n\n"
+        "PRIORITY: (1) Athlete Request/Prompt & Draft edits override defaults; (2) Never duplicate Existing Planned Workouts; (3) Honor volume, rest days, and physiological metrics.\n"
         + sports_rule
-        + f"2. REST DAYS: {rest_days or 'None'}. Use sport_type='Other', duration_min=0 unless prompt requests training on that day.\n"
-        f"3. VOLUME & FREQUENCY: Max {max_days} active sessions per 7d; ~{int(weekly_hours * 60)} min per 7d (±10%).\n"
-        "4. SEQUENCING & RECOVERY: Distribute sports evenly across the week—never clump 3+ sessions of the same sport back-to-back (e.g. alternate gym PPL and runs like Push, Easy/Tempo Run, Pull, Recovery/Base Run, Legs, Long Run instead of Push/Pull/Legs then Run/Run/Run). "
-        "Avoid hard runs the day immediately after heavy Legs strength; pair easy/upper-body days around hard sessions.\n"
-        "5. MODES & DYNAMIC EDITS: Multiple workouts/day are allowed if requested. "
+        + f"2. REST DAYS: {rest_days or 'None'}. Use sport_type='Other', duration_min=0, distance_m=null unless prompt requests training on that day.\n"
+        f"3. VOLUME & POLARIZATION: Max {max_days} active sessions per 7d; ~{int(weekly_hours * 60)} min per 7d (±10%). "
+        "Apply 80/20 endurance polarization (~80% Zone 1-2 aerobic/easy @ RPE 4-6 / intensity 58-70, ~20% quality threshold/VO2max @ RPE 7-9 / intensity 80-92).\n"
+        "4. WORKOUT SPECIFICITY (NO GENERIC FILLER):\n"
+        "   - Endurance (Run/Ride/Swim): Set realistic distance_m when applicable. In 'warmup', 'main', 'cooldown', prescribe exact intervals, pace/HR/power/RPE targets (e.g. '8x400m @ 5K pace w/ 90s jog', '25m @ LTHR RPE 7.5').\n"
+        "   - Strength (WeightTraining): Set distance_m=null. In 'main', list 3-4 specific exercises with sets x reps and RPE/RIR (e.g. 'Bench Press 3x6-8, Barbell Row 3x8-10, OHP 3x8-10 @ RPE 8').\n"
+        "   - Racket/Custom (Tennis/Padel/Badminton/etc.): Prescribe drill/match intensity, footwork warmup, and recovery focus.\n"
+        "5. INTERFERENCE & PROGRESSIVE LOAD: Alternate modalities across the week (never 3+ same-sport days in a row). Never place heavy Lower Body / Legs strength within 48h before Speed/Intervals or a Long Run; schedule weekend Long Runs when no conflict. "
+        "For multi-week plans, build weekly volume ~5-10% across build weeks (W1->W2->W3) and schedule a ~70% deload every 4th week when duration >= 21 days.\n"
+        "6. MODES & DYNAMIC EDITS: Multiple workouts/day are allowed if requested. "
         "Q&A -> if user asks a coaching/readiness question without requesting workout changes, set mode='chat', workouts=[], remove_workout_ids=[], answer in 'reasoning'. "
         "DRAFT EDIT -> if Draft Plan Preview is provided and user asks to tweak it, return the updated full draft plan preserving all unchanged days' sport_type, name, and duration_min. "
         "ADD -> ONLY new workout(s), remove_workout_ids=[]. "
@@ -275,10 +289,10 @@ async def generate_adaptive_plan(
         "FULL PLAN -> full schedule (day_offset 0..duration-1) + replaced IDs in remove_workout_ids. Never invent IDs.\n\n"
         "JSON SCHEMA (keep strings concise; omit warmup/main/cooldown on rest days):\n"
         '{"mode":"plan","reasoning":"1-2 sentences","remove_workout_ids":[],"workouts":[{'
-        '"day_offset":0,"name":"Push Day Strength","sport_type":"WeightTraining",'
-        '"duration_min":50,"distance_m":null,"intensity":78,'
-        '"warmup":"10m shoulder mobility","main":"4x8m Bench, OHP, Dips @ RPE 8",'
-        '"cooldown":"5m upper stretch","note":"Upper push strength"}]}'
+        '"day_offset":0,"name":"Track 400m Intervals","sport_type":"Run",'
+        '"duration_min":50,"distance_m":9000,"intensity":86,'
+        '"warmup":"12m easy jog + 4x80m strides","main":"8x400m @ 5K pace (RPE 8.5) w/ 90s jog",'
+        '"cooldown":"10m easy jog + stretch","note":"VO2max & running economy"}]}'
     )
 
     metrics_parts = [
@@ -290,8 +304,11 @@ async def generate_adaptive_plan(
     ]
     metrics_str = ", ".join(p for p in metrics_parts if p) or "None"
     load_str = (
-        f"CTL={load_summary.get('ctl', 0)}, ATL={load_summary.get('atl', 0)}, "
-        f"TSB={load_summary.get('tsb', 0)}, 28d_hrs={load_summary.get('total_hours', 0)}"
+        f"28d_activities={load_summary.get('total_activities', 0)}, "
+        f"avg_weekly_hrs={load_summary.get('average_weekly_hours', 0)}h, "
+        f"total_28d_hrs={load_summary.get('total_duration_hours', 0)}h, "
+        f"total_28d_km={load_summary.get('total_distance_km', 0)}km, "
+        f"sport_mins={load_summary.get('sport_distribution', {})}"
     )
 
     def _clean_line(text: Optional[str], max_len: int = 1000) -> str:
@@ -337,6 +354,7 @@ async def generate_adaptive_plan(
         return (
             f"Athlete: {safe_athlete_name}\n"
             f"Preferred Sports: {preferred_sports}\n"
+            f"Recent Active Sports (last 90d, up to 20 activities): {recent_sports or 'None'}\n"
             f"Weekly Training Hours Target: {weekly_hours} hours/week\n"
             f"Max Days Per Week: {max_days}\n"
             f"Designated Rest Days: {rest_days}\n"

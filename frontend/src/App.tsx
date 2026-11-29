@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { AuthScreen } from "./components/auth/AuthScreen";
@@ -8,9 +8,10 @@ import { AIChatDrawer } from "./components/chat/AIChatDrawer";
 import { TrainingLoadDrawer } from "./components/analytics/TrainingLoadDrawer";
 import { SettingsDrawer } from "./components/settings/SettingsDrawer";
 import { WorkoutModal } from "./components/workout/WorkoutModal";
-import { Activity, Loader2 } from "lucide-react";
+import { Activity, Loader2, RefreshCw } from "lucide-react";
 import { formatDateLabel, getMonday } from "./utils/date";
 import { api } from "./api/client";
+import { useSyncStrava } from "./hooks/useQueries";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -24,6 +25,8 @@ const queryClient = new QueryClient({
 const Dashboard: React.FC = () => {
   const { athlete, isLoading } = useAuth();
   const qc = useQueryClient();
+  const syncMutation = useSyncStrava();
+  const autoSyncedAthleteRef = useRef<string | null>(null);
   const [isAIOpen, setIsAIOpen] = useState(false);
   const [isAnalyticsOpen, setIsAnalyticsOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -49,18 +52,46 @@ const Dashboard: React.FC = () => {
       .POST("/myactivities/strava/oauth/callback", {
         params: { query: { code, state: returnedState } as any },
       })
-      .then(({ error }) => {
+      .then(async ({ error }) => {
         if (error) {
           alert("Failed to connect Strava account.");
           return;
         }
         qc.invalidateQueries({ queryKey: ["user-profile"] });
-        qc.invalidateQueries({ queryKey: ["activities"] });
+        try {
+          await api.POST("/myactivities/strava/sync", {
+            params: { query: { force: true, limit: 50 } },
+          });
+        } finally {
+          qc.invalidateQueries({ queryKey: ["user-profile"] });
+          qc.invalidateQueries({ queryKey: ["activities"] });
+        }
       })
       .catch(() => {
         alert("Failed to connect Strava account.");
       });
   }, [athlete, qc]);
+
+  useEffect(() => {
+    if (!athlete?.id || !athlete.strava_connected) return;
+    if (window.location.pathname === "/strava-callback") return;
+    if (autoSyncedAthleteRef.current === athlete.id) return;
+    autoSyncedAthleteRef.current = athlete.id;
+
+    api
+      .POST("/myactivities/strava/sync", {
+        params: { query: { force: false, limit: 50 } },
+      })
+      .then(({ error }) => {
+        if (!error) {
+          qc.invalidateQueries({ queryKey: ["activities"] });
+          qc.invalidateQueries({ queryKey: ["training-load"] });
+          qc.invalidateQueries({ queryKey: ["weekly-recap"] });
+          qc.invalidateQueries({ queryKey: ["user-profile"] });
+        }
+      })
+      .catch(() => {});
+  }, [athlete?.id, athlete?.strava_connected, qc]);
 
   if (isLoading) {
     return (
@@ -80,10 +111,10 @@ const Dashboard: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#282a36] text-[#f8f8f2] flex flex-col pb-24">
+    <div className="min-h-dvh bg-[#282a36] text-[#f8f8f2] flex flex-col pb-16">
       {/* Top Bar */}
-      <header className="w-full border-b border-[#44475a]/60 bg-[#282a36]/90 backdrop-blur-md sticky top-0 z-30 px-4 py-3">
-        <div className="max-w-4xl mx-auto flex items-center justify-between">
+      <header className="w-full h-12 sm:h-14 flex items-center border-b border-[#44475a]/60 bg-[#282a36]/90 backdrop-blur-md sticky top-0 z-30 px-3 sm:px-4">
+        <div className="w-full max-w-4xl mx-auto flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <div className="p-1.5 rounded-md bg-[#bd93f9]/15 text-[#bd93f9] border border-[#bd93f9]/30">
               <Activity className="w-4 h-4" />
@@ -96,14 +127,37 @@ const Dashboard: React.FC = () => {
             </div>
           </div>
 
-          <div className="text-xs font-mono text-[#6272a4]">
-            {formatDateLabel(new Date(), true)}
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                if (athlete.strava_connected) {
+                  syncMutation.mutate();
+                } else {
+                  qc.invalidateQueries({ queryKey: ["activities"] });
+                  qc.invalidateQueries({ queryKey: ["training-load"] });
+                  qc.invalidateQueries({ queryKey: ["weekly-recap"] });
+                }
+              }}
+              disabled={syncMutation.isPending}
+              title={athlete.strava_connected ? "Sync Strava & refresh activities" : "Refresh activities"}
+              aria-label={athlete.strava_connected ? "Sync Strava and refresh" : "Refresh activities"}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-[#44475a]/50 hover:bg-[#44475a] text-[#f8f8f2] border border-[#6272a4]/40 transition-colors disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 text-[#8be9fd] ${syncMutation.isPending ? "animate-spin" : ""}`}
+              />
+              <span>{syncMutation.isPending ? "Syncing..." : "Refresh"}</span>
+            </button>
+            <div className="text-xs font-mono text-[#6272a4] hidden sm:block">
+              {formatDateLabel(new Date(), true)}
+            </div>
           </div>
         </div>
       </header>
 
       {/* Main Calendar View */}
-      <main className="flex-1">
+      <main className="flex-1 flex flex-col">
         <CalendarStrip
           weekStart={activeWeekStart}
           onWeekStartChange={setActiveWeekStart}

@@ -37,6 +37,11 @@ async def register_user(db: AsyncSession, register_data: RegisterRequest) -> tup
         email=normalized_email,
         name=register_data.name,
         hashed_password=hashed,
+        **(
+            {"preferred_sports": register_data.preferred_sports}
+            if register_data.preferred_sports
+            else {}
+        ),
     )
     db.add(athlete)
     await db.commit()

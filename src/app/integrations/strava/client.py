@@ -77,7 +77,7 @@ class StravaClient:
     def get_authorization_url(
         client_id: str,
         redirect_uri: str,
-        scope: str = "read,activity:read",
+        scope: str = "read,activity:read_all",
         state: Optional[str] = None,
     ) -> str:
         """Generate Strava authorization URL."""

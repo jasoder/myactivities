@@ -14,7 +14,12 @@ interface AuthContextType {
   athlete: Athlete | null;
   isLoading: boolean;
   login: (email: string, password: string) => Promise<void>;
-  register: (email: string, password: string, name?: string) => Promise<void>;
+  register: (
+    email: string,
+    password: string,
+    name?: string,
+    preferredSports?: string[]
+  ) => Promise<void>;
   logout: () => void;
   refreshProfile: () => Promise<void>;
 }
@@ -66,9 +71,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       "Invalid email or password"
     );
 
-  const register = (email: string, password: string, name?: string) =>
+  const register = (
+    email: string,
+    password: string,
+    name?: string,
+    preferredSports?: string[]
+  ) =>
     authenticate(
-      () => api.POST("/myactivities/auth/register", { body: { email, password, name } }),
+      () =>
+        api.POST("/myactivities/auth/register", {
+          body: {
+            email,
+            password,
+            name,
+            preferred_sports: preferredSports,
+          } as any,
+        }),
       "Registration failed"
     );
 

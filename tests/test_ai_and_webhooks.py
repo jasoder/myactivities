@@ -834,7 +834,7 @@ async def test_ai_qa_mode_and_chat_history_draft_body():
 
     assert qa_res["mode"] == "chat"
     assert qa_res["workouts"] == []
-    assert "CTL" in qa_res["reasoning"]
+    assert "28 days" in qa_res["reasoning"]
 
     from app.services.auth_service import get_current_athlete
     from app.models.athlete import Athlete
@@ -1004,6 +1004,189 @@ async def test_ai_draft_preserves_sports_and_targeted_easy_run_template():
     assert len(easy_res["workouts"]) == 1
     assert "Easy" in easy_res["workouts"][0]["name"]
     assert easy_res["workouts"][0]["target_duration_min"] == 40
+
+
+@pytest.mark.asyncio
+async def test_strava_force_sync_omits_after_for_latest_activities():
+    """Verify force=True omits `after` so Strava returns the newest activities first."""
+    from app.services.strava_sync_service import sync_athlete_activities
+    from app.core.security import encrypt_secret
+
+    mock_athlete = mock_obj(
+        id=athlete_id,
+        access_token=encrypt_secret("strava-tok"),
+        refresh_token=encrypt_secret("strava-ref"),
+        token_expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        last_synced_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    )
+    db = AsyncMock()
+    db.execute.return_value = MagicMock(scalar_one_or_none=MagicMock(return_value=mock_athlete))
+
+    with patch("app.services.strava_sync_service.StravaClient") as mock_client_cls:
+        instance = mock_client_cls.return_value
+        instance.get_activities = AsyncMock(return_value=[])
+        instance.client = AsyncMock()
+        instance.client.aclose = AsyncMock()
+
+        res = await sync_athlete_activities(str(athlete_id), db, force=True, limit=50)
+        assert res["processed"] == 0
+        instance.get_activities.assert_awaited_once_with(after=None, per_page=50)
+
+
+@pytest.mark.asyncio
+async def test_strava_sync_ignores_duplicate_external_filenames_and_maps_virtualride():
+    """Verify Strava activities with identical external_id filenames do not collide and VirtualRide maps to ride."""
+    from app.services.strava_sync_service import sync_athlete_activities, _map_strava_sport_type
+    from app.core.security import encrypt_secret
+
+    assert _map_strava_sport_type("virtualride") == "ride"
+    assert _map_strava_sport_type("virtualrun") == "run"
+
+    mock_athlete = mock_obj(
+        id=athlete_id,
+        access_token=encrypt_secret("strava-tok"),
+        refresh_token=encrypt_secret("strava-ref"),
+        token_expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        last_synced_at=None,
+    )
+    db = AsyncMock()
+    db.execute.side_effect = [
+        MagicMock(scalar_one_or_none=MagicMock(return_value=mock_athlete)),
+        MagicMock(scalar_one_or_none=MagicMock(return_value=None)),
+        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))),
+        MagicMock(scalar_one_or_none=MagicMock(return_value=None)),
+        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))),
+    ]
+    added_objects = []
+    db.add = lambda obj: added_objects.append(obj)
+
+    sample_activities = [
+        {
+            "id": 1001,
+            "external_id": "myActivityfile.fit",
+            "name": "MyWhoosh 1",
+            "type": "VirtualRide",
+            "start_date_local": "2026-11-28T10:00:00Z",
+            "moving_time": 2400,
+            "distance": 20000.0,
+        },
+        {
+            "id": 1002,
+            "external_id": "myActivityfile.fit",
+            "name": "MyWhoosh 2",
+            "type": "VirtualRide",
+            "start_date_local": "2026-11-27T10:00:00Z",
+            "moving_time": 1800,
+            "distance": 15000.0,
+        },
+    ]
+
+    with patch("app.services.strava_sync_service.StravaClient") as mock_client_cls:
+        instance = mock_client_cls.return_value
+        instance.get_activities = AsyncMock(return_value=sample_activities)
+        instance.client = AsyncMock()
+        instance.client.aclose = AsyncMock()
+
+        res = await sync_athlete_activities(str(athlete_id), db, force=True, limit=50)
+        assert res["new"] == 2
+        assert len(added_objects) == 2
+        assert all(obj.external_id is None for obj in added_objects)
+        assert all(obj.sport_type == "ride" for obj in added_objects)
+
+
+@pytest.mark.asyncio
+async def test_ai_plan_uses_recent_activities_and_drops_inactive_sports():
+    """Verify AI planner prioritizes recent active sports (last 20 / 90d) and omits inactive sports like Ride."""
+    from app.ai.planner_service import generate_adaptive_plan
+
+    now = datetime.now(timezone.utc)
+    monday_start = datetime(2026, 3, 2, 0, 0, 0, tzinfo=timezone.utc)
+    mock_prefs = mock_obj(max_days_per_week=5, rest_day_preference=["Sunday"], split_notes="", sport_targets={})
+    mock_athlete = mock_obj(
+        id=athlete_id,
+        name="Alex",
+        preferred_sports=["Run", "Ride"],
+        weekly_training_hours=5.0,
+        training_preferences=mock_prefs,
+        ftp=None,
+        threshold_pace=None,
+        weight=70.0,
+        max_hr=None,
+        lthr=None,
+    )
+    recent_completed = [
+        mock_obj(
+            sport_type="run",
+            duration_min=45,
+            distance_m=8000.0,
+            actual_date=now - timedelta(days=3),
+            metrics=None,
+        ),
+        mock_obj(
+            sport_type="Padel",
+            duration_min=60,
+            distance_m=None,
+            actual_date=now - timedelta(days=7),
+            metrics=None,
+        ),
+    ]
+    db = AsyncMock()
+    db.execute.side_effect = [
+        MagicMock(scalar_one_or_none=MagicMock(return_value=mock_athlete)),
+        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=recent_completed)))),
+        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))),
+    ]
+
+    with patch("app.ai.planner_service.AIClient.generate_json", new_callable=AsyncMock) as mock_llm:
+        mock_llm.return_value = {
+            "reasoning": "Run + Padel week.",
+            "workouts": [
+                {"day_offset": 0, "name": "Easy Run", "sport_type": "Run", "duration_min": 40, "intensity": 65},
+                {"day_offset": 2, "name": "Padel Match", "sport_type": "Padel", "duration_min": 60, "intensity": 75},
+            ],
+        }
+        plan = await generate_adaptive_plan(db, athlete_id, monday_start, duration_days=7, user_prompt="Plan my week")
+
+        assert mock_llm.called
+        sys_p, user_p = mock_llm.call_args.args[:2]
+        assert "Run" in sys_p and "Padel" in sys_p
+        assert "Ride" not in user_p.split("Recent Active Sports")[1].splitlines()[0]
+        assert {w["sport_type"] for w in plan["workouts"]} == {"Run", "Padel"}
+
+
+@pytest.mark.asyncio
+async def test_training_load_computes_ctl_atl_tsb():
+    """Verify calculate_athlete_training_load computes non-zero CTL, ATL, TSB, and form_status."""
+    from app.ai.load_analysis_service import calculate_athlete_training_load
+
+    now = datetime.now(timezone.utc)
+    completed = [
+        mock_obj(
+            sport_type="run",
+            duration_min=60,
+            distance_m=10000.0,
+            intensity=80.0,
+            actual_date=now - timedelta(days=d),
+            metrics=None,
+        )
+        for d in (0, 2, 5, 10, 14, 21)
+    ]
+    db = AsyncMock()
+    db.execute.return_value = MagicMock(
+        scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=completed)))
+    )
+
+    summary = await calculate_athlete_training_load(db, athlete_id, days_back=28)
+    assert summary["ctl"] > 0
+    assert summary["atl"] > 0
+    assert isinstance(summary["tsb"], float)
+    assert summary["form_status"] in {"Fresh", "Optimal", "Fatigued"}
+    assert len(summary["weekly_series"]) == 8
+    assert len(summary["pmc_series"]) == 28
+    assert summary["sport_breakdown"][0]["sport"] == "Run"
+    assert summary["milestones"]["longest_session_min"] == 60
+    assert summary["milestones"]["longest_distance_km"] == 10.0
+    assert summary["milestones"]["active_weeks_streak"] >= 1
 
 
 

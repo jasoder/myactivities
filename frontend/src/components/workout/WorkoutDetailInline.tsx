@@ -9,11 +9,13 @@ import {
   Calendar,
   Sparkles,
   ChevronUp,
+  ArrowUp,
+  ArrowDown,
   CheckCircle2,
   Circle,
   AlertCircle
 } from "lucide-react";
-import { formatISODate } from "../../utils/date";
+import { buildDayShiftUpdate, formatISODate } from "../../utils/date";
 
 interface WorkoutDetailInlineProps {
   activityId: string;
@@ -61,9 +63,21 @@ export const WorkoutDetailInline: React.FC<WorkoutDetailInlineProps> = ({ activi
       activityId,
       update: {
         planned_date: `${newDate}T09:00:00Z`,
+        status: activity.status as any,
       },
     });
     setIsEditingDate(false);
+  };
+
+  const handleShiftDay = (delta: -1 | 1) => {
+    const base =
+      activity.status === "completed"
+        ? activity.actual_date || activity.planned_date
+        : activity.planned_date || activity.actual_date;
+    updateMutation.mutate({
+      activityId,
+      update: buildDayShiftUpdate(base, activity.status, delta),
+    });
   };
 
   return (
@@ -222,7 +236,11 @@ export const WorkoutDetailInline: React.FC<WorkoutDetailInlineProps> = ({ activi
 
       {/* Reschedule & Delete Actions */}
       <div className="pt-2 border-t border-[#44475a]/40 flex items-center justify-between gap-2">
-        {isEditingDate ? (
+        {activity.status === "completed" ? (
+          <span className="text-[11px] text-[#6272a4] italic">
+            Completed activities are locked — switch to Planned to move.
+          </span>
+        ) : isEditingDate ? (
           <form onSubmit={handleDateReschedule} className="flex items-center gap-2">
             <input
               type="date"
@@ -246,20 +264,47 @@ export const WorkoutDetailInline: React.FC<WorkoutDetailInlineProps> = ({ activi
             </button>
           </form>
         ) : (
-          <button
-            onClick={() => {
-              setNewDate(
-                activity.planned_date
-                  ? formatISODate(new Date(activity.planned_date))
-                  : formatISODate(new Date())
-              );
-              setIsEditingDate(true);
-            }}
-            className="text-xs text-[#6272a4] hover:text-[#bd93f9] flex items-center gap-1.5 transition-all"
-          >
-            <Calendar className="w-3.5 h-3.5" />
-            Reschedule
-          </button>
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center rounded border border-[#44475a]/70 bg-[#282a36] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => handleShiftDay(-1)}
+                disabled={updateMutation.isPending}
+                title="Move to previous day"
+                aria-label="Move to previous day"
+                className="px-2 py-1 text-xs text-[#6272a4] hover:text-[#8be9fd] hover:bg-[#44475a]/50 flex items-center gap-1 border-r border-[#44475a]/60 disabled:opacity-50"
+              >
+                <ArrowUp className="w-3 h-3" />
+                <span>Prev</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleShiftDay(1)}
+                disabled={updateMutation.isPending}
+                title="Move to next day"
+                aria-label="Move to next day"
+                className="px-2 py-1 text-xs text-[#6272a4] hover:text-[#8be9fd] hover:bg-[#44475a]/50 flex items-center gap-1 disabled:opacity-50"
+              >
+                <ArrowDown className="w-3 h-3" />
+                <span>Next</span>
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setNewDate(
+                  activity.planned_date
+                    ? formatISODate(new Date(activity.planned_date))
+                    : formatISODate(new Date())
+                );
+                setIsEditingDate(true);
+              }}
+              className="text-xs text-[#6272a4] hover:text-[#bd93f9] flex items-center gap-1.5 transition-all"
+            >
+              <Calendar className="w-3.5 h-3.5" />
+              Reschedule
+            </button>
+          </div>
         )}
 
         <button

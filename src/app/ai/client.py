@@ -64,7 +64,9 @@ class AIClient:
                 response = await client.post(endpoint, headers=headers, json=payload)
                 response.raise_for_status()
                 data = response.json()
-                content = data["choices"][0]["message"]["content"].strip()
+                content = (data["choices"][0]["message"].get("content") or "").strip()
+                if not content:
+                    raise ValueError("Empty AI response content")
 
             return self._parse_json(content)
 
@@ -243,8 +245,18 @@ class AIClient:
             and not any(re.search(rf"\b{v}", req_lower) for v in ("add", "create", "generate", "remove", "delete", "clear", "drop", "cancel", "change", "replace", "swap", "schedule", "make me", "give me", "build"))
         )
         if is_pure_question and user_request:
+            new_load_match = re.search(
+                r"28d_activities=(\d+),\s*avg_weekly_hrs=([0-9.-]+)h,\s*total_28d_hrs=([0-9.-]+)h,\s*total_28d_km=([0-9.-]+)km",
+                user_prompt,
+            )
             load_match = re.search(r"CTL=([0-9.-]+),\s*ATL=([0-9.-]+),\s*TSB=([0-9.-]+),\s*28d_hrs=([0-9.-]+)", user_prompt)
-            if load_match:
+            if new_load_match:
+                acts, avg_w, hrs, km = new_load_match.groups()
+                answer = (
+                    f"Over the last 28 days you've completed {acts} workouts totaling {hrs} hours ({km} km, ~{avg_w}h/week). "
+                    f"You currently have {len(existing_workouts)} planned workout(s) in this window."
+                )
+            elif load_match:
                 ctl, atl, tsb, hrs = load_match.groups()
                 tsb_f = float(tsb)
                 readiness = "fresh and ready for quality work" if tsb_f > 5 else "fatigued—prioritize recovery or easy aerobic work" if tsb_f < -10 else "in a balanced, optimal training zone"
