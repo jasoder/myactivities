@@ -28,7 +28,7 @@ export const TrainingLoadDrawer: React.FC<TrainingLoadDrawerProps> = ({ isOpen, 
       subtitle="8-Week Trends & Physiological Workload"
       icon={<TrendingUp className="w-4 h-4" />}
       iconClassName="bg-[#8be9fd]/15 text-[#8be9fd] border-[#8be9fd]/30"
-      panelClassName="max-w-lg rounded-t-lg sm:rounded-lg max-h-[85vh] flex flex-col"
+      panelClassName="max-w-lg rounded-t-lg sm:rounded-lg flex flex-col h-[85dvh] sm:h-[650px] max-h-[90dvh]"
     >
       <div className="flex border-b border-[#44475a]/60 px-5 pt-2 bg-[#282a36] gap-3">
         <button
@@ -57,7 +57,7 @@ export const TrainingLoadDrawer: React.FC<TrainingLoadDrawerProps> = ({ isOpen, 
         </button>
       </div>
 
-      <div className="p-5 space-y-4 overflow-y-auto">
+      <div className="flex-1 p-5 space-y-4 overflow-y-auto">
         {isLoadLoading ? (
           <div className="p-8 text-center text-xs text-[#6272a4] animate-pulse">
             Analyzing training history...

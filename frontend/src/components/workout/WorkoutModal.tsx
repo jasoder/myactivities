@@ -122,19 +122,19 @@ export const WorkoutModal: React.FC<WorkoutModalProps> = ({ isOpen, onClose, def
           </div>
         )}
 
-        <div className="grid grid-cols-3 gap-3">
-          <div>
+        <div className="grid grid-cols-2 gap-3">
+          <div className="col-span-2 min-w-0">
             <label className="block text-xs font-medium text-[#6272a4] mb-1">Date</label>
             <input
               type="date"
               required
               value={plannedDate}
               onChange={(e) => setPlannedDate(e.target.value)}
-              className="w-full px-2 py-2 rounded-md bg-[#1e1f29] border border-[#44475a] text-[#f8f8f2] text-xs focus:outline-none focus:border-[#bd93f9]"
+              className="w-full min-w-0 px-3 py-2 rounded-md bg-[#1e1f29] border border-[#44475a] text-[#f8f8f2] text-xs focus:outline-none focus:border-[#bd93f9]"
             />
           </div>
 
-          <div>
+          <div className="min-w-0">
             <label className="block text-xs font-medium text-[#6272a4] mb-1">Duration (min)</label>
             <input
               type="number"
@@ -143,11 +143,11 @@ export const WorkoutModal: React.FC<WorkoutModalProps> = ({ isOpen, onClose, def
               required
               value={durationMin}
               onChange={(e) => setDurationMin(Number(e.target.value))}
-              className="w-full px-3 py-2 rounded-md bg-[#1e1f29] border border-[#44475a] text-[#f8f8f2] text-xs focus:outline-none focus:border-[#bd93f9]"
+              className="w-full min-w-0 px-3 py-2 rounded-md bg-[#1e1f29] border border-[#44475a] text-[#f8f8f2] text-xs focus:outline-none focus:border-[#bd93f9]"
             />
           </div>
 
-          <div>
+          <div className="min-w-0">
             <label className="block text-xs font-medium text-[#6272a4] mb-1">Distance (km)</label>
             <input
               type="number"
@@ -155,7 +155,7 @@ export const WorkoutModal: React.FC<WorkoutModalProps> = ({ isOpen, onClose, def
               placeholder="Optional"
               value={distanceKm}
               onChange={(e) => setDistanceKm(e.target.value === "" ? "" : Number(e.target.value))}
-              className="w-full px-3 py-2 rounded-md bg-[#1e1f29] border border-[#44475a] text-[#f8f8f2] text-xs focus:outline-none focus:border-[#bd93f9]"
+              className="w-full min-w-0 px-3 py-2 rounded-md bg-[#1e1f29] border border-[#44475a] text-[#f8f8f2] text-xs focus:outline-none focus:border-[#bd93f9]"
             />
           </div>
         </div>

@@ -9,7 +9,7 @@ export const AuthScreen: React.FC = () => {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
-  const [preferredSports, setPreferredSports] = useState<string[]>(["Run", "Ride"]);
+  const [preferredSports, setPreferredSports] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
