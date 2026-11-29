@@ -1,11 +1,23 @@
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
-from app.schemas.auth import RegisterRequest, LoginRequest, TokenResponse
+from app.schemas.auth import (
+    ForgotPasswordRequest,
+    LoginRequest,
+    MessageResponse,
+    RegisterRequest,
+    ResetPasswordRequest,
+    TokenResponse,
+)
 from app.core.security import ACCESS_TOKEN_EXPIRE_SECONDS
-from app.core.security_middleware import rate_limit
-from app.services.auth_service import register_user, authenticate_user
+from app.core.security_middleware import rate_limit, resolve_frontend_origin
+from app.services.auth_service import (
+    authenticate_user,
+    register_user,
+    request_password_reset,
+    reset_password,
+)
 
 router = APIRouter()
 
@@ -47,3 +59,35 @@ async def login_endpoint(
         expires_in=ACCESS_TOKEN_EXPIRE_SECONDS,
         athlete=athlete,
     )
+
+
+@router.post(
+    "/forgot-password",
+    response_model=MessageResponse,
+    dependencies=[Depends(rate_limit(3, 60, "auth_forgot_password"))],
+)
+async def forgot_password_endpoint(
+    forgot_in: ForgotPasswordRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """Send a password reset link if an account exists for the provided email."""
+    origin = resolve_frontend_origin(request)
+    await request_password_reset(db, forgot_in.email, origin)
+    return MessageResponse(
+        message="If an account with that email exists, a password reset link has been sent."
+    )
+
+
+@router.post(
+    "/reset-password",
+    response_model=MessageResponse,
+    dependencies=[Depends(rate_limit(5, 60, "auth_reset_password"))],
+)
+async def reset_password_endpoint(
+    reset_in: ResetPasswordRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Reset athlete password using a valid single-use reset token."""
+    await reset_password(db, reset_in.token, reset_in.new_password)
+    return MessageResponse(message="Password has been reset successfully.")

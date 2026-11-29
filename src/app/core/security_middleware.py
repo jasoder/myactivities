@@ -176,6 +176,27 @@ def validate_external_ai_url(url: str) -> str:
     return url
 
 
+def _get_allowed_origins() -> list[str]:
+    origins_env = os.getenv("ALLOWED_ORIGINS", "")
+    allowed = [
+        o.strip().rstrip("/")
+        for o in origins_env.split(",")
+        if o.strip() and o.strip() != "*"
+    ] or [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+    ]
+    for vercel_env in ("VERCEL_PROJECT_PRODUCTION_URL", "VERCEL_URL"):
+        host = os.getenv(vercel_env, "").strip().rstrip("/")
+        if host:
+            vercel_origin = f"https://{host}"
+            if vercel_origin not in allowed:
+                allowed.append(vercel_origin)
+    return allowed
+
+
 def validate_strava_redirect_uri(redirect_uri: str) -> str:
     """Ensure Strava OAuth redirect_uri matches an explicitly allowed origin/path."""
     parsed = urlparse(redirect_uri)
@@ -185,21 +206,29 @@ def validate_strava_redirect_uri(redirect_uri: str) -> str:
     explicit_env = os.getenv("ALLOWED_STRAVA_REDIRECT_URIS", "")
     allowed = {u.strip() for u in explicit_env.split(",") if u.strip()}
     if not allowed:
-        origins_env = os.getenv("ALLOWED_ORIGINS", "")
-        origins = [o.strip().rstrip("/") for o in origins_env.split(",") if o.strip()] or [
-            "http://localhost:5173",
-            "http://127.0.0.1:5173",
-            "http://localhost:3000",
-            "http://127.0.0.1:3000",
-        ]
-        allowed: set[str] = set()
-        for origin in origins:
+        allowed = set()
+        for origin in _get_allowed_origins():
             allowed.update({origin, f"{origin}/", f"{origin}/strava-callback"})
-        for vercel_env in ("VERCEL_URL", "VERCEL_PROJECT_PRODUCTION_URL"):
-            host = os.getenv(vercel_env, "").strip().rstrip("/")
-            if host:
-                allowed.update({f"https://{host}", f"https://{host}/", f"https://{host}/strava-callback"})
 
     if redirect_uri not in allowed:
         raise HTTPException(status_code=400, detail="Unrecognized redirect_uri.")
     return redirect_uri
+
+
+def resolve_frontend_origin(request: Request) -> str:
+    """Return a trusted frontend base URL for email links without trusting spoofable Host headers."""
+    explicit = os.getenv("FRONTEND_URL", "").strip().rstrip("/")
+    if explicit:
+        return explicit
+
+    allowed = _get_allowed_origins()
+    req_origin = (request.headers.get("origin") or "").strip().rstrip("/")
+    if req_origin in allowed:
+        return req_origin
+
+    for vercel_env in ("VERCEL_PROJECT_PRODUCTION_URL", "VERCEL_URL"):
+        host = os.getenv(vercel_env, "").strip().rstrip("/")
+        if host:
+            return f"https://{host}"
+
+    return allowed[0]

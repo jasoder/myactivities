@@ -71,6 +71,7 @@ const SettingsForm: React.FC<{
   const [activeTab, setActiveTab] = useState<"goals" | "metrics" | "integrations">("goals");
   const [form, setForm] = useState<SettingsFormState>(() => buildInitialForm(athlete, preferences));
   const [isSaved, setIsSaved] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   const setField = <K extends keyof SettingsFormState>(key: K, value: SettingsFormState[K]) =>
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -154,6 +155,24 @@ const SettingsForm: React.FC<{
     }
   };
 
+  const handleDeleteAccount = async () => {
+    if (!confirm("Delete your account and all workouts permanently? This cannot be undone.")) return;
+    setIsDeleting(true);
+    try {
+      const { error } = await api.DELETE("/myactivities/user");
+      if (error) {
+        alert("Failed to delete account");
+        return;
+      }
+      logout();
+      onClose();
+    } catch {
+      alert("Failed to delete account");
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
   const tabs = [
     { key: "goals" as const, label: "Goals & Preferences", icon: <Target className="w-3.5 h-3.5" />, active: "border-[#bd93f9] text-[#bd93f9]" },
     { key: "metrics" as const, label: "Metrics", icon: <Gauge className="w-3.5 h-3.5" />, active: "border-[#8be9fd] text-[#8be9fd]" },
@@ -190,9 +209,11 @@ const SettingsForm: React.FC<{
             <IntegrationsTab
               isStravaConnected={isStravaConnected}
               isSyncing={syncMutation.isPending}
+              isDeleting={isDeleting}
               onConnectStrava={handleConnectStrava}
               onSyncNow={() => syncMutation.mutate()}
               onDisconnectStrava={handleDisconnectStrava}
+              onDeleteAccount={handleDeleteAccount}
             />
           )}
         </div>

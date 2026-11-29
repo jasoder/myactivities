@@ -1,20 +1,24 @@
 import React from "react";
-import { CheckCircle2, ExternalLink, RefreshCw, Unlink } from "lucide-react";
+import { CheckCircle2, ExternalLink, RefreshCw, Trash2, Unlink } from "lucide-react";
 
 interface IntegrationsTabProps {
   isStravaConnected: boolean;
   isSyncing: boolean;
+  isDeleting: boolean;
   onConnectStrava: () => void;
   onSyncNow: () => void;
   onDisconnectStrava: () => void;
+  onDeleteAccount: () => void;
 }
 
 export const IntegrationsTab: React.FC<IntegrationsTabProps> = ({
   isStravaConnected,
   isSyncing,
+  isDeleting,
   onConnectStrava,
   onSyncNow,
   onDisconnectStrava,
+  onDeleteAccount,
 }) => (
   <div className="space-y-4">
     <div className="p-4 rounded-md bg-[#1e1f29] border border-[#44475a] space-y-3">
@@ -71,6 +75,24 @@ export const IntegrationsTab: React.FC<IntegrationsTabProps> = ({
           </button>
         </div>
       )}
+    </div>
+
+    <div className="p-4 rounded-md bg-[#1e1f29] border border-[#ff5555]/30 flex items-center justify-between gap-3">
+      <div>
+        <p className="text-xs font-semibold text-[#f8f8f2]">Delete Account</p>
+        <p className="text-[11px] text-[#6272a4]">
+          Permanently remove your profile, plans, and activity history.
+        </p>
+      </div>
+      <button
+        type="button"
+        onClick={onDeleteAccount}
+        disabled={isDeleting}
+        className="px-3 py-1.5 rounded-md bg-[#ff5555]/15 hover:bg-[#ff5555] text-[#ff5555] hover:text-white border border-[#ff5555]/40 text-xs font-medium flex items-center gap-1.5 transition-all shrink-0 disabled:opacity-50"
+      >
+        <Trash2 className="w-3.5 h-3.5" />
+        <span>{isDeleting ? "Deleting..." : "Delete"}</span>
+      </button>
     </div>
   </div>
 );

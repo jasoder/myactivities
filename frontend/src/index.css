@@ -63,8 +63,40 @@ dialog::backdrop {
   animation: activity-moved-flash 550ms ease-out;
 }
 
+@keyframes week-slide-next {
+  from {
+    opacity: 0.5;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes week-slide-prev {
+  from {
+    opacity: 0.5;
+    transform: translateX(-16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.animate-week-slide-next {
+  animation: week-slide-next 180ms ease-out;
+}
+
+.animate-week-slide-prev {
+  animation: week-slide-prev 180ms ease-out;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .animate-activity-moved {
+  .animate-activity-moved,
+  .animate-week-slide-next,
+  .animate-week-slide-prev {
     animation: none;
   }
 }

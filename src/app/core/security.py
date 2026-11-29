@@ -133,3 +133,37 @@ def verify_oauth_state_token(state_token: str, athlete_id: str) -> Optional[str]
         return None
     nonce = payload.get("nonce")
     return str(nonce) if nonce else None
+
+
+def password_fingerprint(hashed_password: Optional[str]) -> str:
+    """Short non-reversible fingerprint of the current password hash to make reset tokens single-use."""
+    return hashlib.sha256((hashed_password or "").encode("utf-8")).hexdigest()[:16]
+
+
+def create_password_reset_token(
+    athlete_id: str,
+    hashed_password: Optional[str],
+    expires_minutes: int = 15,
+) -> str:
+    """Create a short-lived single-use JWT for password recovery."""
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": str(athlete_id),
+        "pwd_fp": password_fingerprint(hashed_password),
+        "purpose": "password_reset",
+        "iat": now,
+        "exp": now + timedelta(minutes=expires_minutes),
+    }
+    return jwt.encode(payload, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
+
+
+def verify_password_reset_token(token: str) -> Optional[tuple[str, str]]:
+    """Verify a password reset JWT and return (athlete_id, pwd_fp) if valid."""
+    payload = decode_access_token(token)
+    if not payload or payload.get("purpose") != "password_reset":
+        return None
+    sub = payload.get("sub")
+    pwd_fp = payload.get("pwd_fp")
+    if not sub or not pwd_fp:
+        return None
+    return str(sub), str(pwd_fp)

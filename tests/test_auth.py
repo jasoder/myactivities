@@ -225,3 +225,66 @@ async def test_register_request_preferred_sports_sanitized():
     )
     assert req.preferred_sports == ["Run", "Padel"]
 
+
+@pytest.mark.asyncio
+async def test_forgot_and_reset_password_flow():
+    """Verify forgot-password anti-enumeration, trusted origin, Brevo send, and single-use reset."""
+    from app.db.session import get_db
+
+    athlete = make_mock_athlete(
+        email="athlete@example.com",
+        hashed_pwd=hash_password("OldPassword123!"),
+    )
+    mock_db = AsyncMock()
+
+    async def override_get_db():
+        yield mock_db
+
+    sent_payloads = []
+
+    async def fake_send_email(to_email: str, reset_url: str):
+        sent_payloads.append((to_email, reset_url))
+
+    async with mock_app() as client:
+        app.dependency_overrides[get_db] = override_get_db
+        with patch("app.services.auth_service.send_password_reset_email", side_effect=fake_send_email):
+            # Unknown email still returns 200 and sends nothing
+            mock_db.execute.return_value = MagicMock(scalar_one_or_none=MagicMock(return_value=None))
+            unknown_resp = await client.post(
+                "/myactivities/auth/forgot-password",
+                json={"email": "missing@example.com"},
+            )
+            assert unknown_resp.status_code == 200
+            assert sent_payloads == []
+
+            # Known email ignores untrusted Origin header and sends signed reset token
+            mock_db.execute.return_value = MagicMock(scalar_one_or_none=MagicMock(return_value=athlete))
+            known_resp = await client.post(
+                "/myactivities/auth/forgot-password",
+                json={"email": "athlete@example.com"},
+                headers={"Origin": "https://evil.example.com"},
+            )
+            assert known_resp.status_code == 200
+            assert len(sent_payloads) == 1
+            to_email, reset_url = sent_payloads[0]
+            assert to_email == "athlete@example.com"
+            assert not reset_url.startswith("https://evil.example.com")
+            assert "?reset_token=" in reset_url
+
+            token = reset_url.split("?reset_token=", 1)[1]
+
+            # Valid reset updates password hash
+            reset_resp = await client.post(
+                "/myactivities/auth/reset-password",
+                json={"token": token, "new_password": "NewStrongPassword!99"},
+            )
+            assert reset_resp.status_code == 200
+            assert verify_password("NewStrongPassword!99", athlete.hashed_password)
+
+            # Reusing the same token fails because password fingerprint changed
+            reuse_resp = await client.post(
+                "/myactivities/auth/reset-password",
+                json={"token": token, "new_password": "AnotherPassword!99"},
+            )
+            assert reuse_resp.status_code == 400
+
