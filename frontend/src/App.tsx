@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
+import { Analytics } from "@vercel/analytics/react";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { AuthScreen } from "./components/auth/AuthScreen";
 import { CalendarStrip } from "./components/calendar/CalendarStrip";
@@ -202,6 +203,7 @@ export default function App() {
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
         <Dashboard />
+        <Analytics />
       </AuthProvider>
     </QueryClientProvider>
   );
