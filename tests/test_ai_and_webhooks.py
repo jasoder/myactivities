@@ -1050,6 +1050,7 @@ async def test_strava_sync_ignores_duplicate_external_filenames_and_maps_virtual
         last_synced_at=None,
     )
     db = AsyncMock()
+    db.begin_nested = MagicMock(return_value=AsyncMock())
     db.execute.side_effect = [
         MagicMock(scalar_one_or_none=MagicMock(return_value=mock_athlete)),
         MagicMock(scalar_one_or_none=MagicMock(return_value=None)),
@@ -1092,6 +1093,55 @@ async def test_strava_sync_ignores_duplicate_external_filenames_and_maps_virtual
         assert len(added_objects) == 2
         assert all(obj.external_id is None for obj in added_objects)
         assert all(obj.sport_type == "ride" for obj in added_objects)
+
+
+@pytest.mark.asyncio
+async def test_strava_sync_without_last_synced_at_and_concurrent_duplicate():
+    """Verify force=False works without athlete.last_synced_at and IntegrityError duplicates are skipped."""
+    from sqlalchemy.exc import IntegrityError
+    from app.services.strava_sync_service import sync_athlete_activities
+    from app.core.security import encrypt_secret
+
+    athlete_id = uuid.uuid4()
+    athlete_without_col = MagicMock(spec=["id", "access_token", "refresh_token", "token_expires_at"])
+    athlete_without_col.id = athlete_id
+    athlete_without_col.access_token = encrypt_secret("strava-tok")
+    athlete_without_col.refresh_token = encrypt_secret("strava-ref")
+    athlete_without_col.token_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+
+    latest_dt = datetime(2026, 11, 20, 12, 0, tzinfo=timezone.utc)
+    db = AsyncMock()
+    db.begin_nested = MagicMock(return_value=AsyncMock())
+    db.flush.side_effect = IntegrityError("INSERT", {}, Exception("duplicate key"))
+    db.execute.side_effect = [
+        MagicMock(scalar_one_or_none=MagicMock(return_value=athlete_without_col)),
+        MagicMock(scalar_one_or_none=MagicMock(return_value=latest_dt)),
+        MagicMock(scalar_one_or_none=MagicMock(return_value=None)),
+        MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))),
+    ]
+
+    with patch("app.services.strava_sync_service.StravaClient") as mock_client_cls:
+        instance = mock_client_cls.return_value
+        instance.get_activities = AsyncMock(
+            return_value=[
+                {
+                    "id": 9999,
+                    "name": "Concurrent Duplicate",
+                    "type": "Run",
+                    "start_date_local": "2026-11-29T10:00:00Z",
+                    "moving_time": 1800,
+                    "distance": 5000.0,
+                }
+            ]
+        )
+        instance.client = AsyncMock()
+        instance.client.aclose = AsyncMock()
+
+        res = await sync_athlete_activities(str(athlete_id), db, force=False, limit=50)
+        assert instance.get_activities.await_args.kwargs["after"] == latest_dt
+        assert res["new"] == 0
+        assert res["skipped"] == 1
+        assert res["processed"] == 1
 
 
 @pytest.mark.asyncio
