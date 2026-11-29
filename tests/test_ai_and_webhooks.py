@@ -1154,6 +1154,35 @@ async def test_ai_plan_uses_recent_activities_and_drops_inactive_sports():
         assert {w["sport_type"] for w in plan["workouts"]} == {"Run", "Padel"}
 
 
+@pytest.mark.asyncio
+async def test_training_load_computes_ctl_atl_tsb():
+    """Verify calculate_athlete_training_load computes non-zero CTL, ATL, TSB, and form_status."""
+    from app.ai.load_analysis_service import calculate_athlete_training_load
+
+    now = datetime.now(timezone.utc)
+    completed = [
+        mock_obj(
+            sport_type="run",
+            duration_min=60,
+            distance_m=10000.0,
+            intensity=80.0,
+            actual_date=now - timedelta(days=d),
+            metrics=None,
+        )
+        for d in (0, 2, 5, 10, 14, 21)
+    ]
+    db = AsyncMock()
+    db.execute.return_value = MagicMock(
+        scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=completed)))
+    )
+
+    summary = await calculate_athlete_training_load(db, athlete_id, days_back=28)
+    assert summary["ctl"] > 0
+    assert summary["atl"] > 0
+    assert isinstance(summary["tsb"], float)
+    assert summary["form_status"] in {"Fresh", "Optimal", "Fatigued"}
+
+
 
 
 

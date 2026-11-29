@@ -68,14 +68,28 @@ async def calculate_athlete_training_load(
     total_load_activities = 0
     sport_distribution: Dict[str, int] = {}
     weekly_buckets: Dict[int, float] = {0: 0.0, 1: 0.0, 2: 0.0, 3: 0.0}
+    daily_tss: Dict[Any, float] = {}
 
     for act in activities:
-        if act.actual_date and act.actual_date < load_start:
-            continue
-        total_load_activities += 1
         metrics = act.metrics
         dur = (metrics.duration_min if metrics and metrics.duration_min else act.duration_min) or 0
         dist = (metrics.distance_m if metrics and metrics.distance_m else act.distance_m) or 0.0
+
+        # Estimate daily TSS for CTL (42d) / ATL (7d) EWMA across the full 90d window
+        if act.actual_date and dur > 0:
+            if getattr(act, "intensity", None):
+                if_est = max(0.4, min(1.15, float(act.intensity) / 100.0))
+            elif metrics and getattr(metrics, "average_hr_bpm", None):
+                if_est = max(0.5, min(1.05, float(metrics.average_hr_bpm) / 170.0))
+            else:
+                if_est = 0.72
+            session_tss = (dur / 60.0) * 100.0 * (if_est ** 2)
+            act_day = act.actual_date.date()
+            daily_tss[act_day] = daily_tss.get(act_day, 0.0) + session_tss
+
+        if act.actual_date and act.actual_date < load_start:
+            continue
+        total_load_activities += 1
 
         total_duration_min += dur
         total_distance_m += dist
@@ -87,6 +101,19 @@ async def calculate_athlete_training_load(
             days_ago = max(0, (now - act.actual_date).days)
             week_idx = min(days_ago // 7, 3)
             weekly_buckets[week_idx] += dur
+
+    # Compute 42-day CTL and 7-day ATL EWMA up to today
+    ctl = 0.0
+    atl = 0.0
+    ewma_days = max(days_back, 90)
+    today_date = now.date()
+    for offset in range(ewma_days - 1, -1, -1):
+        d = today_date - timedelta(days=offset)
+        tss = daily_tss.get(d, 0.0)
+        ctl += (tss - ctl) / 42.0
+        atl += (tss - atl) / 7.0
+    tsb = ctl - atl
+    form_status = "Fresh" if tsb > 5 else "Fatigued" if tsb < -10 else "Optimal"
 
     # Inspect latest 20 completed activities (within query_start window) to infer active sports
     sorted_recent = sorted(
@@ -116,4 +143,8 @@ async def calculate_athlete_training_load(
         "weekly_duration_hours": {f"week_{k}_ago": round(v / 60.0, 2) for k, v in weekly_buckets.items()},
         "sport_distribution": sport_distribution,
         "recent_sports": recent_sports,
+        "ctl": round(ctl, 1),
+        "atl": round(atl, 1),
+        "tsb": round(tsb, 1),
+        "form_status": form_status,
     }
