@@ -162,3 +162,8 @@ activemq-data/
 
 # claude
 .claude/
+
+# OWASP dep-scan & SBOM artifacts
+bom.json
+bom.*.json
+reports/
