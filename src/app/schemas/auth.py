@@ -3,6 +3,13 @@ from pydantic import BaseModel, EmailStr, Field, ConfigDict, field_validator, mo
 from app.schemas.athlete import AthleteRead
 
 
+def _validate_password_strength(value: str) -> str:
+    lower = value.strip().lower()
+    if len(set(lower)) < 3:
+        raise ValueError("Password must contain at least 3 distinct characters.")
+    return value
+
+
 class RegisterRequest(BaseModel):
     email: EmailStr
     password: str = Field(..., min_length=8, max_length=128, description="Password must be 8-128 characters")
@@ -20,10 +27,7 @@ class RegisterRequest(BaseModel):
     @field_validator("password")
     @classmethod
     def check_password_strength(cls, v: str) -> str:
-        lower = v.strip().lower()
-        if len(set(lower)) < 3:
-            raise ValueError("Password must contain at least 3 distinct characters.")
-        return v
+        return _validate_password_strength(v)
 
     @model_validator(mode="after")
     def check_password_not_email(self) -> "RegisterRequest":
@@ -36,6 +40,24 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str = Field(..., min_length=1, max_length=128)
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(..., min_length=10, max_length=2048)
+    new_password: str = Field(..., min_length=8, max_length=128, description="Password must be 8-128 characters")
+
+    @field_validator("new_password")
+    @classmethod
+    def check_password_strength(cls, v: str) -> str:
+        return _validate_password_strength(v)
+
+
+class MessageResponse(BaseModel):
+    message: str
 
 
 class TokenResponse(BaseModel):

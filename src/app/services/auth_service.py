@@ -1,5 +1,8 @@
+import hmac
+import logging
 import uuid
 from typing import Optional
+from urllib.parse import quote
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy import select
@@ -14,8 +17,14 @@ from app.core.security import (
     dummy_verify_password,
     create_access_token,
     decode_access_token,
+    password_fingerprint,
+    create_password_reset_token,
+    verify_password_reset_token,
 )
 from app.core.security_middleware import audit_log
+from app.services.email_service import send_password_reset_email
+
+logger = logging.getLogger(__name__)
 
 security_bearer = HTTPBearer(auto_error=False)
 
@@ -115,3 +124,54 @@ async def get_current_athlete(
     if not athlete:
         raise unauthorized("Athlete account not found.")
     return athlete
+
+
+async def request_password_reset(db: AsyncSession, email: str, frontend_origin: str) -> None:
+    """Generate and email a short-lived password reset link if an athlete exists (anti-enumeration)."""
+    normalized_email = email.strip().lower()
+    result = await db.execute(select(Athlete).where(Athlete.email == normalized_email))
+    athlete = result.scalar_one_or_none()
+    if not athlete:
+        audit_log("password_reset_requested_unknown", email=normalized_email)
+        return
+
+    reset_token = create_password_reset_token(str(athlete.id), athlete.hashed_password)
+    reset_url = f"{frontend_origin.rstrip('/')}/?reset_token={quote(reset_token, safe='')}"
+    try:
+        await send_password_reset_email(athlete.email, reset_url)
+        audit_log("password_reset_sent", athlete_id=athlete.id)
+    except Exception as exc:
+        logger.warning("Failed to send password reset email for athlete_id=%s: %s", athlete.id, exc)
+
+
+async def reset_password(db: AsyncSession, token: str, new_password: str) -> None:
+    """Verify a single-use password reset token and update the athlete's password."""
+    invalid_exc = HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="Invalid or expired password reset link.",
+    )
+    verified = verify_password_reset_token(token)
+    if not verified:
+        raise invalid_exc
+
+    athlete_id_str, token_fp = verified
+    try:
+        athlete_id = uuid.UUID(athlete_id_str)
+    except ValueError:
+        raise invalid_exc
+
+    result = await db.execute(select(Athlete).where(Athlete.id == athlete_id))
+    athlete = result.scalar_one_or_none()
+    if not athlete or not hmac.compare_digest(password_fingerprint(athlete.hashed_password), token_fp):
+        raise invalid_exc
+
+    local_part = str(athlete.email).split("@")[0].strip().lower()
+    if len(local_part) >= 4 and local_part in new_password.lower():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Password cannot contain your email username.",
+        )
+
+    athlete.hashed_password = hash_password(new_password)
+    await db.commit()
+    audit_log("password_reset_success", athlete_id=athlete.id)

@@ -45,6 +45,7 @@ export const CalendarStrip: React.FC<CalendarStripProps> = ({
   const [isMoveMode, setIsMoveMode] = useState(false);
   const [isReordering, setIsReordering] = useState(false);
   const [lastMovedId, setLastMovedId] = useState<string | null>(null);
+  const [slideDir, setSlideDir] = useState<"next" | "prev" | null>(null);
   const movedTimerRef = useRef<number | null>(null);
   const queryClient = useQueryClient();
 
@@ -61,17 +62,21 @@ export const CalendarStrip: React.FC<CalendarStripProps> = ({
   const isCurrentWeek = isSameDay(currentMonday, getMonday(new Date()));
 
   const handlePrevWeek = () => {
+    setSlideDir("prev");
     onWeekStartChange(addDays(currentMonday, -7));
     setExpandedActivityId(null);
   };
 
   const handleNextWeek = () => {
+    setSlideDir("next");
     onWeekStartChange(addDays(currentMonday, 7));
     setExpandedActivityId(null);
   };
 
   const handleResetToday = () => {
-    onWeekStartChange(getMonday(new Date()));
+    const todayMonday = getMonday(new Date());
+    setSlideDir(todayMonday.getTime() >= currentMonday.getTime() ? "next" : "prev");
+    onWeekStartChange(todayMonday);
     setExpandedActivityId(null);
   };
 
@@ -269,7 +274,17 @@ export const CalendarStrip: React.FC<CalendarStripProps> = ({
       </div>
 
       {/* 7-Day Microcycle Strip */}
-      <div className="flex-1 flex flex-col gap-1 sm:gap-1.5">
+      <div className="flex-1 flex flex-col overflow-x-hidden">
+        <div
+          key={startDateStr}
+          className={`flex-1 flex flex-col gap-1 sm:gap-1.5 ${
+            slideDir === "next"
+              ? "animate-week-slide-next"
+              : slideDir === "prev"
+                ? "animate-week-slide-prev"
+                : ""
+          }`}
+        >
         {days.map((dayDate, dayIdx) => {
           const isToday = isSameDay(dayDate, new Date());
           const dateISO = formatISODate(dayDate);
@@ -424,6 +439,7 @@ export const CalendarStrip: React.FC<CalendarStripProps> = ({
             </div>
           );
         })}
+        </div>
       </div>
 
       {/* Empty State Banner (if entire week has 0 events) */}
