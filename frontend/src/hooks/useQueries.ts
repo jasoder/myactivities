@@ -126,10 +126,14 @@ export function useGeneratePlan() {
       startDate,
       durationDays,
       prompt,
+      chatHistory,
+      draftPlan,
     }: {
       startDate: string;
       durationDays: number;
       prompt?: string;
+      chatHistory?: { role: "user" | "assistant"; content: string }[];
+      draftPlan?: Record<string, any> | null;
     }) => {
       const res = await api.POST("/myactivities/ai/generate-plan", {
         params: {
@@ -139,6 +143,13 @@ export function useGeneratePlan() {
             user_prompt: prompt || undefined,
           },
         },
+        body:
+          chatHistory?.length || draftPlan
+            ? {
+                chat_history: chatHistory?.length ? chatHistory : undefined,
+                draft_plan: draftPlan || undefined,
+              }
+            : undefined,
       });
       return unwrap(res, "Plan generation failed") as Record<string, any>;
     },

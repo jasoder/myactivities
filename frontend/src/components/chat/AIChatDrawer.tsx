@@ -10,13 +10,15 @@ import {
   ArrowRight,
   Loader2,
   Trash2,
+  X,
 } from "lucide-react";
-import { formatISODate, getMonday } from "../../utils/date";
+import { addDays, formatDateLabel, formatISODate } from "../../utils/date";
 import { ModalDrawer } from "../layout/ModalDrawer";
 
 interface AIChatDrawerProps {
   isOpen: boolean;
   onClose: () => void;
+  activeWeekStart: Date;
 }
 
 interface ChatMessage {
@@ -29,7 +31,8 @@ interface ChatMessage {
 const WorkoutPreviewList: React.FC<{
   items: any[];
   variant: "remove" | "add";
-}> = ({ items, variant }) => {
+  onRemoveDraftItem?: (index: number) => void;
+}> = ({ items, variant, onRemoveDraftItem }) => {
   const isRemove = variant === "remove";
   return (
     <div className="space-y-1.5">
@@ -48,10 +51,10 @@ const WorkoutPreviewList: React.FC<{
       </div>
 
       <div className={`${isRemove ? "max-h-32" : "max-h-44"} overflow-y-auto space-y-1 pr-1`}>
-        {items.slice(0, 10).map((w, idx) => (
+        {items.slice(0, 14).map((w, idx) => (
           <div
             key={w.id || idx}
-            className={`p-1.5 rounded bg-[#1e1f29] border flex items-center justify-between text-[11px] ${
+            className={`p-1.5 rounded bg-[#1e1f29] border flex items-center justify-between text-[11px] gap-2 ${
               isRemove ? "border-[#ff5555]/30" : "border-[#44475a]/50"
             }`}
           >
@@ -64,18 +67,26 @@ const WorkoutPreviewList: React.FC<{
                 ? `${w.planned_date ? `${w.planned_date.slice(0, 10)}: ` : ""}${w.name}`
                 : `Day ${w.day_offset + 1}: ${w.name}`}
             </span>
-            <span
-              className={`font-mono shrink-0 ml-2 ${
-                isRemove ? "text-[#ff5555]/80" : "text-[#6272a4]"
-              }`}
-            >
-              {w.duration_min ?? w.target_duration_min ?? 0}m ({w.sport_type})
-            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <span className={`font-mono ${isRemove ? "text-[#ff5555]/80" : "text-[#6272a4]"}`}>
+                {w.duration_min ?? w.target_duration_min ?? 0}m ({w.sport_type})
+              </span>
+              {!isRemove && onRemoveDraftItem && (
+                <button
+                  type="button"
+                  onClick={() => onRemoveDraftItem(idx)}
+                  className="p-0.5 rounded text-[#6272a4] hover:text-[#ff5555] hover:bg-[#ff5555]/10 transition-colors"
+                  aria-label={`Remove ${w.name} from preview`}
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
           </div>
         ))}
-        {items.length > 10 && (
+        {items.length > 14 && (
           <p className="text-[10px] text-center text-[#6272a4] italic">
-            + {items.length - 10} more {isRemove ? "to remove" : "sessions"}
+            + {items.length - 14} more {isRemove ? "to remove" : "sessions"}
           </p>
         )}
       </div>
@@ -83,12 +94,16 @@ const WorkoutPreviewList: React.FC<{
   );
 };
 
-export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({ isOpen, onClose }) => {
+export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
+  isOpen,
+  onClose,
+  activeWeekStart,
+}) => {
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: "initial",
       sender: "ai",
-      text: "Hello! I am your AI Endurance Coach. Tell me what you would like to plan, change, or remove (e.g. 'Plan 2 weeks for building aerobic base', 'Change this week to focus on running', or 'Remove Wednesday's workout').",
+      text: "Hello! I am your AI Endurance Coach. Ask me to plan workouts, tweak a draft, remove sessions, or answer training questions.",
     },
   ]);
   const [inputText, setInputText] = useState("");
@@ -106,25 +121,56 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({ isOpen, onClose }) =
       sender: "user",
       text: inputText.trim(),
     };
-    setMessages((prev) => [...prev, userMsg]);
+    const nextMessages = [...messages, userMsg];
+    setMessages(nextMessages);
     setInputText("");
 
+    const latestUnconfirmedDraft = [...messages]
+      .reverse()
+      .find(
+        (m) =>
+          m.sender === "ai" &&
+          m.planPreview &&
+          !confirmedPlanIds.includes(m.id) &&
+          (m.planPreview.workouts?.length || 0) > 0
+      )?.planPreview;
+
     const lower = userMsg.text.toLowerCase();
-    const duration =
+    const explicitDuration =
       lower.includes("month") || lower.includes("4 week") || lower.includes("28 day")
         ? 28
         : lower.includes("3 week") || lower.includes("21 day")
         ? 21
         : lower.includes("2 week") || lower.includes("14 day")
         ? 14
-        : 7;
+        : lower.includes("1 week") || lower.includes("7 day")
+        ? 7
+        : null;
+    const duration = explicitDuration ?? latestUnconfirmedDraft?.duration_days ?? 7;
+
+    const targetStart = lower.includes("next week")
+      ? addDays(activeWeekStart, 7)
+      : activeWeekStart;
+
+    const chatHistory = nextMessages
+      .filter((m) => m.id !== "initial")
+      .slice(-8)
+      .map((m) => ({
+        role: (m.sender === "user" ? "user" : "assistant") as "user" | "assistant",
+        content: m.text,
+      }));
 
     try {
       const plan = await generateMutation.mutateAsync({
-        startDate: formatISODate(getMonday(new Date())),
+        startDate: formatISODate(targetStart),
         durationDays: duration,
         prompt: userMsg.text,
+        chatHistory,
+        draftPlan: latestUnconfirmedDraft || null,
       });
+
+      const hasWorkoutsOrRemovals =
+        (plan.workouts?.length || 0) > 0 || (plan.removed_workouts?.length || 0) > 0;
 
       setMessages((prev) => [
         ...prev,
@@ -134,7 +180,7 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({ isOpen, onClose }) =
           text:
             plan.reasoning ||
             `I have generated a ${duration}-day progressive training block for you. Review the workout preview below and confirm to schedule it into your calendar:`,
-          planPreview: plan,
+          planPreview: plan.mode === "chat" || !hasWorkoutsOrRemovals ? undefined : plan,
         },
       ]);
     } catch (err: any) {
@@ -143,10 +189,25 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({ isOpen, onClose }) =
         {
           id: crypto.randomUUID(),
           sender: "ai",
-          text: `Sorry, I encountered an issue generating your plan: ${err.message}`,
+          text: `Sorry, I encountered an issue: ${err.message}`,
         },
       ]);
     }
+  };
+
+  const handleRemovePreviewWorkout = (msgId: string, workoutIdx: number) => {
+    setMessages((prev) =>
+      prev.map((m) => {
+        if (m.id !== msgId || !m.planPreview) return m;
+        const nextWorkouts = (m.planPreview.workouts || []).filter(
+          (_: unknown, idx: number) => idx !== workoutIdx
+        );
+        return {
+          ...m,
+          planPreview: { ...m.planPreview, workouts: nextWorkouts },
+        };
+      })
+    );
   };
 
   const handleConfirmPlan = async (plan: Record<string, any>, msgId: string) => {
@@ -163,7 +224,7 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({ isOpen, onClose }) =
       isOpen={isOpen}
       onClose={onClose}
       title="AI Coach Chat"
-      subtitle="Adaptive Periodization & Adjustments"
+      subtitle={`Week of ${formatDateLabel(activeWeekStart)} • Adaptive Plans & Q&A`}
       icon={<Sparkles className="w-4 h-4" />}
       headerClassName="px-4 py-3.5"
       panelClassName="max-w-lg rounded-t-lg sm:rounded-lg flex flex-col h-[85vh] sm:h-[650px]"
@@ -211,7 +272,17 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({ isOpen, onClose }) =
                 {msg.planPreview && (hasProposed || hasRemoved) && (
                   <div className="mt-2.5 p-2.5 rounded-md bg-[#282a36] border border-[#bd93f9]/40 space-y-2.5">
                     {hasRemoved && <WorkoutPreviewList items={removedWorkouts} variant="remove" />}
-                    {hasProposed && <WorkoutPreviewList items={proposedWorkouts} variant="add" />}
+                    {hasProposed && (
+                      <WorkoutPreviewList
+                        items={proposedWorkouts}
+                        variant="add"
+                        onRemoveDraftItem={
+                          isConfirmed
+                            ? undefined
+                            : (idx) => handleRemovePreviewWorkout(msg.id, idx)
+                        }
+                      />
+                    )}
 
                     <button
                       onClick={() => handleConfirmPlan(msg.planPreview!, msg.id)}
@@ -257,7 +328,7 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({ isOpen, onClose }) =
         {generateMutation.isPending && (
           <div className="flex gap-2 items-center text-xs text-[#bd93f9] animate-pulse">
             <Bot className="w-4 h-4" />
-            <span>Analyzing physiology & designing plan...</span>
+            <span>Analyzing physiology & designing response...</span>
           </div>
         )}
       </div>
@@ -268,7 +339,7 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({ isOpen, onClose }) =
       >
         <input
           type="text"
-          placeholder="Ask AI to plan, change, or remove workouts..."
+          placeholder="Ask a question, plan a week, or tweak a draft..."
           value={inputText}
           onChange={(e) => setInputText(e.target.value)}
           className="flex-1 px-3 py-2 rounded-md bg-[#1e1f29] border border-[#44475a] text-[#f8f8f2] text-xs focus:outline-none focus:border-[#bd93f9] transition-all"

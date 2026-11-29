@@ -2,6 +2,7 @@ import os
 import json
 from typing import Dict, Any, List, Optional
 import httpx
+from app.core.security_middleware import validate_external_ai_url
 
 
 class AIClient:
@@ -10,66 +11,84 @@ class AIClient:
         api_key: Optional[str] = None,
         api_url: Optional[str] = None,
         model: Optional[str] = None,
+        backup_model: Optional[str] = None,
     ):
         self.api_key = os.getenv("AI_API_KEY", "") if api_key is None else api_key
         self.api_url = os.getenv("AI_API_URL", "") if api_url is None else api_url
         self.model = os.getenv("AI_MODEL", "") if model is None else model
+        self.backup_model = os.getenv("AI_BACKUP_MODEL", "") if backup_model is None else backup_model
 
-    async def generate_json(self, system_prompt: str, user_prompt: str) -> Dict[str, Any]:
-        if not self.api_url:
-            return self._fallback_response(user_prompt)
-
-        target_url = self.api_url
+    async def _call_provider(
+        self, system_prompt: str, user_prompt: str, model: str, timeout: float
+    ) -> Dict[str, Any]:
+        target_url = validate_external_ai_url(self.api_url)
         headers: Dict[str, str] = {"Content-Type": "application/json"}
         is_anthropic = "anthropic.com" in target_url or target_url.endswith("/messages")
 
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            if is_anthropic:
+                if self.api_key:
+                    headers["x-api-key"] = self.api_key
+                headers["anthropic-version"] = "2023-06-01"
+                payload: Dict[str, Any] = {
+                    "model": model,
+                    "max_tokens": 4096,
+                    "system": system_prompt + "\nYou must respond with valid raw JSON only, no markdown wrapping.",
+                    "messages": [{"role": "user", "content": user_prompt}],
+                }
+                response = await client.post(target_url, headers=headers, json=payload)
+                response.raise_for_status()
+                data = response.json()
+                content = data["content"][0]["text"].strip()
+            else:
+                if self.api_key:
+                    headers["Authorization"] = f"Bearer {self.api_key}"
+
+                endpoint = target_url
+                if endpoint.endswith("/v1") or endpoint.endswith("/v1/"):
+                    endpoint = f"{endpoint.rstrip('/')}/chat/completions"
+
+                payload = {
+                    "temperature": 0.3,
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": system_prompt + "\nYou must respond with valid raw JSON only, no markdown formatting.",
+                        },
+                        {"role": "user", "content": user_prompt},
+                    ],
+                }
+                if model:
+                    payload["model"] = model
+
+                response = await client.post(endpoint, headers=headers, json=payload)
+                response.raise_for_status()
+                data = response.json()
+                content = data["choices"][0]["message"]["content"].strip()
+
+            return self._parse_json(content)
+
+    async def generate_json(
+        self, system_prompt: str, user_prompt: str, timeout: float = 35.0
+    ) -> Dict[str, Any]:
+        if not self.api_url:
+            return self._fallback_response(user_prompt)
+
+        import logging
+        logger = logging.getLogger(__name__)
         try:
-            async with httpx.AsyncClient(timeout=45.0) as client:
-                if is_anthropic:
-                    if self.api_key:
-                        headers["x-api-key"] = self.api_key
-                    headers["anthropic-version"] = "2023-06-01"
-                    payload: Dict[str, Any] = {
-                        "model": self.model,
-                        "max_tokens": 4096,
-                        "system": system_prompt + "\nYou must respond with valid raw JSON only, no markdown wrapping.",
-                        "messages": [{"role": "user", "content": user_prompt}],
-                    }
-                    response = await client.post(target_url, headers=headers, json=payload)
-                    response.raise_for_status()
-                    data = response.json()
-                    content = data["content"][0]["text"].strip()
-                else:
-                    if self.api_key:
-                        headers["Authorization"] = f"Bearer {self.api_key}"
-                    
-                    endpoint = target_url
-                    if endpoint.endswith("/v1") or endpoint.endswith("/v1/"):
-                        endpoint = f"{endpoint.rstrip('/')}/chat/completions"
-
-                    payload = {
-                        "messages": [
-                            {
-                                "role": "system",
-                                "content": system_prompt + "\nYou must respond with valid raw JSON only, no markdown formatting.",
-                            },
-                            {"role": "user", "content": user_prompt},
-                        ],
-                    }
-                    if self.model:
-                        payload["model"] = self.model
-
-                    response = await client.post(endpoint, headers=headers, json=payload)
-                    response.raise_for_status()
-                    data = response.json()
-                    content = data["choices"][0]["message"]["content"].strip()
-
-                return self._parse_json(content)
+            return await self._call_provider(system_prompt, user_prompt, self.model, timeout)
         except Exception as exc:
-            import logging
-            logging.getLogger(__name__).warning(
-                "AI provider failed (%s). Using adaptive fallback engine.", exc
-            )
+            if self.backup_model and self.backup_model != self.model:
+                logger.warning("Primary AI model failed (%s). Retrying backup model %s.", exc, self.backup_model)
+                try:
+                    return await self._call_provider(
+                        system_prompt, user_prompt, self.backup_model, min(timeout, 20.0)
+                    )
+                except Exception as backup_exc:
+                    logger.warning("Backup AI model failed (%s). Using fallback engine.", backup_exc)
+            else:
+                logger.warning("AI provider failed (%s). Using adaptive fallback engine.", exc)
             return self._fallback_response(user_prompt)
 
     def _parse_json(self, text: str) -> Dict[str, Any]:
@@ -187,10 +206,12 @@ class AIClient:
             "sunday": "Sunday", "sun": "Sunday",
         }
         sport_keywords = {
+            "gym": "WeightTraining", "strength": "WeightTraining", "weight": "WeightTraining",
+            "weights": "WeightTraining", "lift": "WeightTraining", "lifting": "WeightTraining",
+            "push": "WeightTraining", "pull": "WeightTraining", "legs": "WeightTraining",
             "run": "Run", "running": "Run", "jog": "Run",
             "ride": "Ride", "bike": "Ride", "cycling": "Ride", "spin": "Ride",
             "swim": "Swim", "swimming": "Swim",
-            "gym": "WeightTraining", "strength": "WeightTraining", "weight": "WeightTraining", "weights": "WeightTraining", "lift": "WeightTraining", "lifting": "WeightTraining",
             "rest": "Other",
         }
         req_lower = user_request.lower()
@@ -214,6 +235,35 @@ class AIClient:
             any(re.search(rf"\b{v}\w*\b", req_lower) for v in remove_verbs)
             and not any(re.search(rf"\b{v}\w*\b", req_lower) for v in replace_verbs)
         )
+
+        # Coaching Q&A mode: answer question without generating workouts
+        question_starters = ("how ", "what ", "why ", "when ", "am i ", "should i ", "is my ", "can i ", "could i ", "recap")
+        is_pure_question = (
+            (req_lower.endswith("?") or req_lower.startswith(question_starters))
+            and not any(re.search(rf"\b{v}", req_lower) for v in ("add", "create", "generate", "remove", "delete", "clear", "drop", "cancel", "change", "replace", "swap", "schedule", "make me", "give me", "build"))
+        )
+        if is_pure_question and user_request:
+            load_match = re.search(r"CTL=([0-9.-]+),\s*ATL=([0-9.-]+),\s*TSB=([0-9.-]+),\s*28d_hrs=([0-9.-]+)", user_prompt)
+            if load_match:
+                ctl, atl, tsb, hrs = load_match.groups()
+                tsb_f = float(tsb)
+                readiness = "fresh and ready for quality work" if tsb_f > 5 else "fatigued—prioritize recovery or easy aerobic work" if tsb_f < -10 else "in a balanced, optimal training zone"
+                answer = (
+                    f"Over the last 28 days you've logged {hrs} hours (Fitness CTL {ctl}, Fatigue ATL {atl}, Form TSB {tsb}). "
+                    f"Your readiness indicates you are {readiness}. "
+                    f"You currently have {len(existing_workouts)} planned workout(s) in this window."
+                )
+            else:
+                answer = (
+                    f"You currently have {len(existing_workouts)} planned workout(s) in this window. "
+                    "Keep progressive overload gradual (~5–10% weekly) and prioritize easy recovery around hard sessions."
+                )
+            return {
+                "mode": "chat",
+                "reasoning": answer,
+                "remove_workout_ids": [],
+                "workouts": [],
+            }
 
         if wants_remove_only:
             matched_ids: List[str] = []
@@ -406,17 +456,43 @@ class AIClient:
             ],
             "WeightTraining": [
                 {
-                    "name": "Full Body Strength & Core",
+                    "name": "Push Day Strength (Chest, Shoulders, Triceps)",
                     "sport_type": "WeightTraining",
-                    "base_duration": 45,
+                    "base_duration": 55,
                     "target_distance_m": 0.0,
-                    "target_intensity": 75.0,
+                    "target_intensity": 78.0,
                     "structure": {
-                        "warmup": {"duration_min": 10, "description": "Dynamic mobility and glute activation"},
-                        "main_set": [{"intervals": 4, "duration_min": 6, "intensity": "Squats, Deadlifts, Pull-ups", "recovery_min": 2}],
-                        "cooldown": {"duration_min": 5, "description": "Full body stretch"},
+                        "warmup": {"duration_min": 10, "description": "Shoulder mobility and scapular push-ups"},
+                        "main_set": [{"intervals": 4, "duration_min": 9, "intensity": "Bench Press, Overhead Press, Dips & Lateral Raises", "recovery_min": 2}],
+                        "cooldown": {"duration_min": 5, "description": "Chest and triceps stretch"},
                     },
-                    "reasoning": "Injury prevention, core rigidity, and power transmission",
+                    "reasoning": "Upper body pressing strength and hypertrophy stimulus",
+                },
+                {
+                    "name": "Pull Day Strength (Back, Biceps, Rear Delts)",
+                    "sport_type": "WeightTraining",
+                    "base_duration": 55,
+                    "target_distance_m": 0.0,
+                    "target_intensity": 78.0,
+                    "structure": {
+                        "warmup": {"duration_min": 10, "description": "Band pull-aparts and thoracic rotations"},
+                        "main_set": [{"intervals": 4, "duration_min": 9, "intensity": "Pull-Ups, Barbell Rows, Face Pulls & Curls", "recovery_min": 2}],
+                        "cooldown": {"duration_min": 5, "description": "Lat and forearm stretch"},
+                    },
+                    "reasoning": "Posterior upper body strength, posture, and pulling power",
+                },
+                {
+                    "name": "Legs Day Strength (Quads, Hamstrings, Glutes)",
+                    "sport_type": "WeightTraining",
+                    "base_duration": 60,
+                    "target_distance_m": 0.0,
+                    "target_intensity": 82.0,
+                    "structure": {
+                        "warmup": {"duration_min": 10, "description": "Hip opener drills and bodyweight squats"},
+                        "main_set": [{"intervals": 4, "duration_min": 10, "intensity": "Back Squats, Romanian Deadlifts, Lunges & Calves", "recovery_min": 2.5}],
+                        "cooldown": {"duration_min": 5, "description": "Hip flexor and hamstring stretch"},
+                    },
+                    "reasoning": "Lower body maximal strength, running resilience, and power",
                 },
             ],
             "Other": [
@@ -478,6 +554,17 @@ class AIClient:
         def build_targeted_workout(day_offset: int, sport: str, idx: int = 0) -> Dict[str, Any]:
             templates_for_sport = sport_templates.get(sport) or sport_templates["Run"]
             template = templates_for_sport[idx % len(templates_for_sport)]
+            keyword_matches = (
+                ("easy", "easy"), ("recovery", "recovery"), ("base", "base"), ("long", "long"),
+                ("vo2", "vo2"), ("speed", "vo2"), ("interval", "interval"), ("tempo", "tempo"),
+                ("push", "push"), ("pull", "pull"), ("legs", "legs"),
+            )
+            for prompt_kw, name_kw in keyword_matches:
+                if re.search(rf"\b{prompt_kw}\b", req_lower):
+                    matched_tpl = next((t for t in templates_for_sport if name_kw in t["name"].lower()), None)
+                    if matched_tpl:
+                        template = matched_tpl
+                        break
             dur_match = re.search(r"(\d+)\s*(?:min|minute|minutes|m)\b", req_lower)
             computed_duration = max(15, int(dur_match.group(1))) if dur_match else template["base_duration"]
             scale = computed_duration / max(15, template["base_duration"])
@@ -530,6 +617,8 @@ class AIClient:
                 "workouts": targeted_workouts,
             }
 
+        active_sports = [s for s in mentioned_sports if s != "Other"] or preferred_sports
+        sport_counts: Dict[str, int] = {}
         workouts = []
         for week_idx in range((duration + 6) // 7):
             days_in_this_week = min(7, duration - (week_idx * 7))
@@ -573,10 +662,16 @@ class AIClient:
                     })
                 else:
                     active_days_count += 1
-                    # Select sport from athlete preferred sports
-                    sport = preferred_sports[(active_days_count - 1) % len(preferred_sports)]
+                    # Select sport prioritizing explicitly mentioned sports (and rotating templates per sport)
+                    sport = active_sports[(active_days_count - 1) % len(active_sports)]
+                    sport_idx = sport_counts.get(sport, 0)
+                    sport_counts[sport] = sport_idx + 1
                     templates_for_sport = sport_templates.get(sport) or sport_templates["Run"]
-                    template = templates_for_sport[(active_days_count - 1) % len(templates_for_sport)]
+                    # Avoid placing hard speed runs right after Legs day
+                    if sport == "Run" and workouts and "Legs" in workouts[-1].get("name", ""):
+                        template = sport_templates["Run"][1]  # Aerobic Base Run
+                    else:
+                        template = templates_for_sport[sport_idx % len(templates_for_sport)]
 
                     # Scale duration according to weekly hours target
                     target_active_days = max(1, min(max_days, 7 - len([d for d in rest_days if d in WEEKDAY_NAMES])))
@@ -601,7 +696,7 @@ class AIClient:
         rest_fragment = f" Rest days on {', '.join(rest_days)}." if rest_days else ""
         reasoning_str = (
             f"Personalized periodized plan for a {period_desc}. "
-            f"Tailored to {', '.join(preferred_sports)}, targeting ~{weekly_hours}h/week across max {max_days} days/week.{rest_fragment}{notes_fragment}"
+            f"Tailored to {', '.join(active_sports)}, targeting ~{weekly_hours}h/week across max {max_days} days/week.{rest_fragment}{notes_fragment}"
         )
 
         wants_double = any(
