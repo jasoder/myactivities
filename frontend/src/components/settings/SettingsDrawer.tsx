@@ -26,7 +26,7 @@ const buildInitialForm = (
   weeklyHours: athlete?.weekly_training_hours ?? "",
   maxDaysPerWeek: preferences?.max_days_per_week ?? 6,
   restDays: preferences?.rest_day_preference || ["Monday"],
-  selectedSports: athlete?.preferred_sports || ["Run", "Ride"],
+  selectedSports: athlete?.preferred_sports ?? [],
   splitNotes: preferences?.split_notes || "",
   weightKg: athlete?.weight ?? "",
   ftpWatts: athlete?.ftp ?? "",
@@ -48,7 +48,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ isOpen, onClose 
       title="Athlete Profile & Settings"
       subtitle={athlete?.email}
       icon={<User className="w-4 h-4" />}
-      panelClassName="max-w-lg rounded-t-lg sm:rounded-lg flex flex-col max-h-[90vh]"
+      panelClassName="max-w-lg rounded-t-lg sm:rounded-lg flex flex-col h-[85dvh] sm:h-[650px] max-h-[90dvh]"
     >
       <SettingsForm
         key={`${athlete?.updated_at ?? ""}-${preferences?.updated_at ?? ""}`}
@@ -180,22 +180,24 @@ const SettingsForm: React.FC<{
         ))}
       </div>
 
-      <form onSubmit={handleSave} className="flex-1 overflow-y-auto p-5 space-y-5">
-        {activeTab === "goals" && (
-          <GoalsTab form={form} setField={setField} toggleRestDay={toggleRestDay} />
-        )}
-        {activeTab === "metrics" && <MetricsTab form={form} setField={setField} />}
-        {activeTab === "integrations" && (
-          <IntegrationsTab
-            isStravaConnected={isStravaConnected}
-            isSyncing={syncMutation.isPending}
-            onConnectStrava={handleConnectStrava}
-            onSyncNow={() => syncMutation.mutate()}
-            onDisconnectStrava={handleDisconnectStrava}
-          />
-        )}
+      <form onSubmit={handleSave} className="flex-1 flex flex-col min-h-0">
+        <div className="flex-1 overflow-y-auto p-5 space-y-5">
+          {activeTab === "goals" && (
+            <GoalsTab form={form} setField={setField} toggleRestDay={toggleRestDay} />
+          )}
+          {activeTab === "metrics" && <MetricsTab form={form} setField={setField} />}
+          {activeTab === "integrations" && (
+            <IntegrationsTab
+              isStravaConnected={isStravaConnected}
+              isSyncing={syncMutation.isPending}
+              onConnectStrava={handleConnectStrava}
+              onSyncNow={() => syncMutation.mutate()}
+              onDisconnectStrava={handleDisconnectStrava}
+            />
+          )}
+        </div>
 
-        <div className="pt-3 border-t border-[#44475a]/60 flex items-center justify-between gap-3">
+        <div className="px-5 py-3.5 border-t border-[#44475a]/60 bg-[#282a36] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3">
             <button
               type="submit"
