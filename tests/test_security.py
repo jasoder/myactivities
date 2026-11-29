@@ -122,3 +122,80 @@ async def test_token_encryption_ssrf_weak_password_rate_limit_and_headers():
             assert resp.status_code == 401
         throttled = await client.post("/myactivities/auth/login", json={"email": "a@b.com", "password": "wrong"})
         assert throttled.status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_upstash_rate_limiter_and_fallback():
+    """Verify Upstash Redis REST backend enforcement, 429 Retry-After, x-real-ip, and local fallback."""
+    import time
+    from starlette.requests import Request
+    from app.core.security_middleware import get_client_ip
+
+    scope = {
+        "type": "http",
+        "headers": [
+            (b"x-real-ip", b"203.0.113.5"),
+            (b"x-forwarded-for", b"198.51.100.1, 203.0.113.5"),
+        ],
+    }
+    assert get_client_ip(Request(scope)) == "203.0.113.5"
+
+    now_ms = int(time.time() * 1000)
+    mock_resp_allow = MagicMock()
+    mock_resp_allow.raise_for_status = MagicMock()
+    mock_resp_allow.json.return_value = {"result": [1, 1]}
+
+    mock_resp_deny = MagicMock()
+    mock_resp_deny.raise_for_status = MagicMock()
+    mock_resp_deny.json.return_value = {"result": [0, now_ms - 10_000]}
+
+    import httpx
+
+    orig_post = httpx.AsyncClient.post
+    upstash_calls = []
+    upstash_behavior = {"response": mock_resp_allow, "error": None}
+
+    async def fake_post(self, url, *args, **kwargs):
+        if str(url).startswith("https://demo-redis.upstash.io"):
+            upstash_calls.append((str(url), kwargs))
+            if upstash_behavior["error"] is not None:
+                raise upstash_behavior["error"]
+            return upstash_behavior["response"]
+        return await orig_post(self, url, *args, **kwargs)
+
+    from app.db.session import get_db
+
+    mock_db = AsyncMock()
+    mock_db.execute.return_value = MagicMock(scalar_one_or_none=MagicMock(return_value=None))
+
+    async def override_get_db():
+        yield mock_db
+
+    with patch.dict(
+        "os.environ",
+        {
+            "UPSTASH_REDIS_REST_URL": "https://demo-redis.upstash.io",
+            "UPSTASH_REDIS_REST_TOKEN": "tok_test",
+        },
+    ):
+        async with mock_app() as client:
+            app.dependency_overrides[get_db] = override_get_db
+            with patch.object(httpx.AsyncClient, "post", fake_post):
+                resp = await client.post("/myactivities/auth/login", json={"email": "a@b.com", "password": "wrong"})
+                assert resp.status_code == 401
+                assert len(upstash_calls) == 1
+                called_url, called_kwargs = upstash_calls[0]
+                assert called_url == "https://demo-redis.upstash.io"
+                assert called_kwargs["headers"]["Authorization"] == "Bearer tok_test"
+                assert called_kwargs["json"][0] == "EVAL"
+                assert called_kwargs["json"][3].startswith("rl:auth_login:")
+
+                upstash_behavior["response"] = mock_resp_deny
+                throttled = await client.post("/myactivities/auth/login", json={"email": "a@b.com", "password": "wrong"})
+                assert throttled.status_code == 429
+                assert int(throttled.headers["retry-after"]) >= 1
+
+                # Transport error falls back cleanly to in-memory SlidingWindowRateLimiter
+                upstash_behavior["error"] = RuntimeError("network unreachable")
+                fallback_resp = await client.post("/myactivities/auth/login", json={"email": "a@b.com", "password": "wrong"})
+                assert fallback_resp.status_code == 401

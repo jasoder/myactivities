@@ -85,7 +85,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             password,
             name,
             preferred_sports: preferredSports,
-          } as any,
+          },
         }),
       "Registration failed"
     );

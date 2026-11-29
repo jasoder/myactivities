@@ -15,12 +15,18 @@ from app.ai.planner_service import (
 )
 from app.ai.load_analysis_service import calculate_athlete_training_load
 from app.schemas.activities import ConfirmPlanRequest, GeneratePlanRequest
+from app.schemas.ai import (
+    ConfirmPlanResponse,
+    GeneratePlanResponse,
+    TrainingLoadResponse,
+    WeeklyRecapResponse,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-@router.get("/training-load")
+@router.get("/training-load", response_model=TrainingLoadResponse)
 async def get_training_load(
     days_back: int = Query(28, ge=1, le=365, description="Number of days to analyze"),
     current_athlete: Athlete = Depends(get_current_athlete),
@@ -30,7 +36,11 @@ async def get_training_load(
     return await calculate_athlete_training_load(db, current_athlete.id, days_back=days_back)
 
 
-@router.post("/generate-plan", dependencies=[Depends(rate_limit(20, 60, "ai_generate"))])
+@router.post(
+    "/generate-plan",
+    response_model=GeneratePlanResponse,
+    dependencies=[Depends(rate_limit(20, 60, "ai_generate"))],
+)
 async def generate_plan_preview(
     start_date: datetime = Query(..., description="Start date of the training plan"),
     duration_days: int = Query(7, ge=1, le=60, description="Plan duration in days (1 to 60)"),
@@ -58,7 +68,7 @@ async def generate_plan_preview(
         raise HTTPException(status_code=500, detail="Planning generation failed.")
 
 
-@router.post("/confirm-plan", status_code=status.HTTP_201_CREATED)
+@router.post("/confirm-plan", response_model=ConfirmPlanResponse, status_code=status.HTTP_201_CREATED)
 async def confirm_plan_endpoint(
     plan_payload: ConfirmPlanRequest,
     current_athlete: Athlete = Depends(get_current_athlete),
@@ -75,7 +85,7 @@ async def confirm_plan_endpoint(
         raise HTTPException(status_code=400, detail="Failed to confirm training plan.")
 
 
-@router.get("/weekly-recap")
+@router.get("/weekly-recap", response_model=WeeklyRecapResponse)
 async def get_weekly_recap_endpoint(
     week_start: datetime = Query(..., description="Start date of the week to recap"),
     duration_days: int = Query(7, ge=1, le=60, description="Duration in days to recap"),

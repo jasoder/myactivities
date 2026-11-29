@@ -13,9 +13,9 @@ Full-stack endurance training app with a FastAPI + PostgreSQL backend and a Reac
   - Marking a planned workout complete keeps it on its original scheduled day.
 - **AI Coach & Training Load**:
   - Training load analytics (`GET /myactivities/ai/training-load`) computing CTL, ATL, TSB, and readiness.
-  - Adaptive plan preview (`POST /myactivities/ai/generate-plan`, 1–60 days) and confirmation (`POST /myactivities/ai/confirm-plan`).
+  - Adaptive plan preview (`POST /myactivities/ai/generate-plan`, 1–60 days) and confirmation (`POST /myactivities/ai/confirm-plan`), backed by an LLM provider client with a deterministic physiological fallback planner.
   - Supports full-week planning, targeted additions (including multiple workouts per day), single-day swaps, and workout removals.
-  - Weekly recap (`GET /myactivities/ai/weekly-recap`) comparing planned vs. completed volume.
+  - Weekly recap (`GET /myactivities/ai/weekly-recap`) comparing planned vs. completed volume, with typed OpenAPI response schemas synced to the frontend client.
 - **Strava Integration**:
   - OAuth2 connect/disconnect, manual sync (`POST /myactivities/strava/sync`), and webhook ingestion (`GET|POST /myactivities/strava/webhook`).
 - **Athlete Settings**:
