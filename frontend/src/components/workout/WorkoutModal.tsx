@@ -1,6 +1,6 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { useCreateActivity } from "../../hooks/useQueries";
-import { Plus } from "lucide-react";
+import { Calendar, Plus } from "lucide-react";
 import { formatISODate } from "../../utils/date";
 import { ModalDrawer } from "../layout/ModalDrawer";
 
@@ -12,6 +12,7 @@ interface WorkoutModalProps {
 
 export const WorkoutModal: React.FC<WorkoutModalProps> = ({ isOpen, onClose, defaultDate }) => {
   const createMutation = useCreateActivity();
+  const dateInputRef = useRef<HTMLInputElement>(null);
   const [name, setName] = useState("");
   const [sportType, setSportType] = useState("Run");
   const [customSport, setCustomSport] = useState("");
@@ -125,13 +126,32 @@ export const WorkoutModal: React.FC<WorkoutModalProps> = ({ isOpen, onClose, def
         <div className="grid grid-cols-2 gap-3">
           <div className="col-span-2 min-w-0">
             <label className="block text-xs font-medium text-[#6272a4] mb-1">Date</label>
-            <input
-              type="date"
-              required
-              value={plannedDate}
-              onChange={(e) => setPlannedDate(e.target.value)}
-              className="w-full min-w-0 px-3 py-2 rounded-md bg-[#1e1f29] border border-[#44475a] text-[#f8f8f2] text-xs focus:outline-none focus:border-[#bd93f9]"
-            />
+            <div className="relative flex items-center w-full rounded-md bg-[#1e1f29] border border-[#44475a] focus-within:border-[#bd93f9]">
+              <input
+                ref={dateInputRef}
+                type="date"
+                required
+                value={plannedDate}
+                onChange={(e) => setPlannedDate(e.target.value)}
+                className="date-input w-full min-w-0 bg-transparent px-3 py-2 pr-9 text-[#f8f8f2] text-xs focus:outline-none appearance-none"
+              />
+              <button
+                type="button"
+                aria-label="Choose date"
+                onClick={() => {
+                  const el = dateInputRef.current;
+                  if (!el) return;
+                  try {
+                    el.showPicker?.();
+                  } catch {
+                    el.focus();
+                  }
+                }}
+                className="absolute right-2.5 text-[#6272a4] hover:text-[#f8f8f2] p-0.5"
+              >
+                <Calendar className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
 
           <div className="min-w-0">
